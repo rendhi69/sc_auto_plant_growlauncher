@@ -5127,20 +5127,535 @@ if sendNotification then
     pcall(sendNotification, "Boren Auto Plant Siap! Ketik /plant di chat game.")
 end
 
--- Otomatis terapkan cheat dan buka dialog saat pertama kali di-run via coroutine
+
+-- ============================================================================
+-- 21. NATIVE UI GROWLAUNCHER INTEGRATION ("Boren Plant")
+-- ============================================================================
+local lastAliasEventTime = {}
+local isSyncingDelay = false
+
+local function createNativeUI(subName, iconName)
+    if UserInterface and UserInterface.new then
+        return UserInterface.new(subName, iconName)
+    end
+    local ui = { sub_name = subName, icon = iconName, menu = {} }
+    function ui:addLabelApp(text, icon) table.insert(self.menu, { type = "labelapp", text = text, icon = icon or "" }) return self end
+    function ui:addLabel(text) table.insert(self.menu, { type = "label", text = text }) return self end
+    function ui:addDivider() table.insert(self.menu, { type = "divider" }) return self end
+    function ui:addToggle(text, default, alias, autosave) table.insert(self.menu, { type = "toggle", text = text, default = default == true, alias = alias, autosave = autosave == true }) return self end
+    function ui:addToggleButton(text, default, alias) table.insert(self.menu, { type = "toggle_button", text = text, default = default == true, alias = alias }) return self end
+    function ui:addButton(text, alias) table.insert(self.menu, { type = "button", text = text, alias = alias }) return self end
+    function ui:addInputString(text, default, label, placeholder, icon, alias) table.insert(self.menu, { type = "input_string", text = text, default = default or "", label = label or "Text", placeholder = placeholder or "", icon = icon or "", alias = alias }) return self end
+    function ui:addInputInt(text, default, label, placeholder, icon, alias) table.insert(self.menu, { type = "input_int", text = text, default = tostring(default or "0"), label = label or "Value", placeholder = placeholder or "0", icon = icon or "", alias = alias }) return self end
+    function ui:addSlider(text, minVal, maxVal, defaultVal, stepVal, useDot, alias) table.insert(self.menu, { type = "slider", text = text, min = minVal, max = maxVal, default = defaultVal, step = stepVal, use_dot = useDot == true, alias = alias }) return self end
+    function ui:addTooltip(text, supportText, icon, background) table.insert(self.menu, { type = "tooltip", text = text, support_text = supportText or "", icon = icon or "Info", background = background == true }) return self end
+    function ui:addItemPicker(text, item, default, alias) table.insert(self.menu, { type = "item_picker", text = text, item = item or "Blank", default = tostring(default or "0"), alias = alias }) return self end
+    function ui:addDisplayList(text, default, alias) table.insert(self.menu, { type = "display_list", text = text, default = default or "Default", alias = alias }) return self end
+    function ui:addExpandableToggle(text, default, alias, autoExpand, background) return { list_child = alias .. "_child" } end
+    function ui:addChildButton(childRef, text, alias) table.insert(self.menu, { type = "child_button", child = childRef, text = text, alias = alias }) return self end
+    function ui:addChildToggle(childRef, text, default, alias) table.insert(self.menu, { type = "child_toggle", child = childRef, text = text, default = default == true, alias = alias }) return self end
+    function ui:generateJSON() return jsonEncode({ sub_name = self.sub_name, icon = self.icon, menu = self.menu }) end
+    return ui
+end
+
+local function registerNativePlantUI()
+    if not addCategory or not addIntoModule then return end
+
+    -- Tab 1: Start & World Farm
+    local uiFarm = createNativeUI("1. Start & World Farm", "PlayArrow")
+    uiFarm:addLabelApp("Boren Store - Auto Plant & Splice", "Storefront")
+    uiFarm:addToggleButton("[START] START BOT (Mulai Tanam)", false, "ap_run_power")
+    uiFarm:addButton("[STOP] STOP BOT (Matikan)", "ap_btn_stop")
+    uiFarm:addToggle("Jeda Bot Sementara (Pause)", false, "ap_pause_toggle", false)
+    uiFarm:addDisplayList("Status & Info Bot", "Default", "ap_power_status_list")
+    uiFarm:addDivider()
+
+    uiFarm:addLabel("Pengaturan Tanam & Splice:")
+    uiFarm:addToggle("Tanam 3 Petak Sekaligus (Gaya Lucifer)", CFG.plant_mode == "3zigzag", "ap_toggle_mode_3zigzag", true)
+    uiFarm:addToggle("Aktifkan Splice (Kawin 2 Seed)", CFG.splice_mode, "ap_toggle_splice", true)
+    uiFarm:addDivider()
+
+    uiFarm:addLabel("Pengaturan Bibit (Input ID Manual):")
+    uiFarm:addInputInt("ID Seed 1 (Utama)", tostring(CFG.seed_1_id), "Seed ID 1", "Contoh: 3 (Dirt) / 4585 (Pepper)", "Category", "ap_input_seed_1")
+    uiFarm:addInputInt("ID Seed 2 (Splice)", tostring(CFG.seed_2_id), "Seed ID 2", "Contoh: 15 (Cave)", "Category", "ap_input_seed_2")
+    uiFarm:addButton("[SAVE] Simpan Pilihan ID Seed", "ap_btn_save_seeds")
+    uiFarm:addDisplayList("Keterangan & Status ID Seed", "Default", "ap_seed_status_display")
+    uiFarm:addDivider()
+
+    uiFarm:addLabel("Daftar World Farm:")
+    uiFarm:addInputString("Nama World Farm", CFG.manual_world_text, "World", "Ketik nama world", "Public", "ap_manual_world_input")
+    uiFarm:addInputString("Door ID (Opsional)", CFG.manual_door_text, "Door ID", "Kosongkan jika White Door", "DoorFront", "ap_manual_door_input")
+    uiFarm:addButton("+ Tambah World ke Antrean", "ap_btn_add_world")
+    uiFarm:addButton("+ Tambah World Saya Sekarang", "ap_btn_add_cur_world")
+    uiFarm:addButton("[LIST] Kelola, Salin & Tempel World", "ap_btn_view_worlds")
+    uiFarm:addButton("[RESET] Reset Status Selesai (Tanam Ulang Semua)", "ap_btn_reset_status")
+    uiFarm:addButton("[CLEAR] Kosongkan Semua World Farm", "ap_btn_clear_worlds")
+    uiFarm:addDivider()
+
+    uiFarm:addLabel("Cadangan File (Folder Download HP):")
+    uiFarm:addDisplayList("Status File Download", "Default", "ap_file_info_list")
+    uiFarm:addButton("[IMPORT] Simpan Antrean ke Download", "ap_btn_save_worlds")
+    uiFarm:addButton("[EXPORT] Muat Antrean dari Download", "ap_btn_load_worlds")
+    uiFarm:addDisplayList("Daftar Antrean Farm", "Default", "ap_world_display_list")
+
+    -- Tab 2: Gudang Seed (Storage)
+    local uiStorage = createNativeUI("2. Gudang Seed (Storage)", "Inventory")
+    uiStorage:addLabelApp("Gudang Seed & Ambil Otomatis", "Inventory")
+    uiStorage:addTooltip("Fitur Gudang Cerdas", "Bot otomatis pergi mengambil seed saat di tas habis. Jika gudang kosong, bot otomatis lompat ke gudang berikutnya!", "Verified", false)
+    uiStorage:addSlider("Sisa Seed di Tas untuk Ambil (Min BP)", 0, 20, CFG.min_seed_bp, 1, false, "ap_slider_min_bp")
+    uiStorage:addSlider("Target Jumlah Ambil Seed ke Tas", 50, 200, CFG.target_seed_bp, 10, false, "ap_slider_target_bp")
+    uiStorage:addSlider("Jarak Magnet Ambil Seed (Tile)", 1, 6, CFG.collect_range, 1, false, "ap_slider_collect_range")
+    uiStorage:addDivider()
+
+    uiStorage:addLabel("Daftar World Gudang Seed:")
+    uiStorage:addInputString("Nama World Gudang", CFG.manual_storage_text, "Gudang", "Ketik nama world gudang", "Public", "ap_manual_stor_input")
+    uiStorage:addInputString("Door ID (Opsional)", CFG.manual_stor_door, "Door ID", "Kosongkan jika White Door", "DoorFront", "ap_manual_stor_door_input")
+    uiStorage:addButton("+ Tambah Gudang ke Antrean", "ap_btn_add_storage")
+    uiStorage:addButton("[LIST] Kelola, Salin & Tempel Gudang", "ap_btn_view_storages")
+    uiStorage:addButton("[IMPORT] Simpan Antrean Gudang ke File", "ap_btn_save_storages")
+    uiStorage:addButton("[EXPORT] Muat Antrean Gudang dari File", "ap_btn_load_storages")
+    uiStorage:addButton("[CLEAR] Kosongkan Semua Gudang", "ap_btn_clear_storages")
+    uiStorage:addDivider()
+    uiStorage:addDisplayList("Daftar World Gudang Seed", "Default", "ap_storage_display_list")
+
+    -- Tab 3: Pengaturan & Delay
+    local uiSetting = createNativeUI("3. Pengaturan & Delay", "Build")
+    uiSetting:addLabelApp("Kecepatan & Delay Bot", "Build")
+    uiSetting:addSlider("Kecepatan Tanam (ms)", 30, 500, CFG.plant_delay, 10, false, "ap_slider_plant_delay")
+    uiSetting:addInputInt("Input Presisi Kecepatan Tanam (ms)", tostring(CFG.plant_delay), "Plant Delay (ms)", "Contoh: 180", "Build", "ap_input_plant_delay")
+    uiSetting:addSlider("Jeda Timpa Splice Seed 2 (ms)", 30, 500, CFG.splice_delay, 10, false, "ap_slider_splice_delay")
+    uiSetting:addInputInt("Input Presisi Jeda Splice (ms)", tostring(CFG.splice_delay), "Splice Delay (ms)", "Contoh: 180", "Build", "ap_input_splice_delay")
+    uiSetting:addSlider("Kecepatan Melangkah (ms)", 50, 500, CFG.step_delay, 10, false, "ap_slider_step_delay")
+    uiSetting:addSlider("Jeda Pindah World / Warp (ms)", 2000, 6000, CFG.warp_delay, 500, false, "ap_slider_warp_delay")
+    uiSetting:addDivider()
+
+    uiSetting:addLabel("Fitur Pembantu & Proteksi:")
+    uiSetting:addToggle("Abaikan Gems (Jangan Ambil Gems di Lantai)", CFG.ignore_gems, "ap_toggle_ignore_gems", true)
+    uiSetting:addToggle("ModFly (Terbang Bebas)", CFG.use_modfly, "ap_toggle_modfly", true)
+    uiSetting:addToggle("Anti Lava / Rintangan Berbahaya", CFG.anti_lava, "ap_toggle_anti_lava", true)
+    uiSetting:addToggle("Login Ulang Otomatis (Auto Reconnect)", CFG.auto_reconnect, "ap_toggle_reconnect", true)
+    uiSetting:addToggle("Auto Fix Gagal Splice (Punch Semak Miss & Tanam Ulang)", CFG.auto_clear_failed_splice, "ap_toggle_fix_splice", true)
+
+    -- Tab 4: Console & Tas
+    local uiConsole = createNativeUI("4. Console & Tas", "Terminal")
+    uiConsole:addLabelApp("Catatan Log & Isi Tas", "Terminal")
+    uiConsole:addButton("[CLEAR] Bersihkan Semua Catatan Log", "ap_btn_clear_logs")
+    uiConsole:addToggle("Hanya Tampilkan Pesan Error", STATE.console_errors_only, "ap_toggle_err_only", false)
+    uiConsole:addDisplayList("Catatan Aktivitas Bot", "Default", "ap_log_display_list")
+    uiConsole:addDivider()
+    uiConsole:addLabel("Isi Tas / Backpack:")
+    uiConsole:addButton("[RESET] Perbarui Tampilan Tas", "ap_btn_refresh_bag")
+    uiConsole:addDisplayList("Daftar Barang di Tas", "Default", "ap_bag_display_list")
+
+    -- Registrasi Kategori Tunggal & 4 Sub-Menu Resmi ke GrowLauncher
+    pcall(addCategory, "Boren Plant", "Storefront")
+
+    local ok1, jsonFarm = pcall(function() return uiFarm:generateJSON() end)
+    local ok2, jsonStorage = pcall(function() return uiStorage:generateJSON() end)
+    local ok3, jsonSetting = pcall(function() return uiSetting:generateJSON() end)
+    local ok4, jsonConsole = pcall(function() return uiConsole:generateJSON() end)
+
+    if ok1 and jsonFarm then pcall(addIntoModule, jsonFarm, "Boren Plant") end
+    if ok2 and jsonStorage then pcall(addIntoModule, jsonStorage, "Boren Plant") end
+    if ok3 and jsonSetting then pcall(addIntoModule, jsonSetting, "Boren Plant") end
+    if ok4 and jsonConsole then pcall(addIntoModule, jsonConsole, "Boren Plant") end
+end
+
+-- ============================================================================
+
+
+local function handlePlantUIValue(typeVal, name, val)
+    -- Shift argumen jika GrowLauncher memanggil onValue(alias, val) atau alias ada di typeVal
+    if type(typeVal) == "string" and (name == nil or type(name) ~= "string" or (type(name) == "string" and typeVal:sub(1, 3) == "ap_")) then
+        val = name
+        name = typeVal
+        typeVal = 0
+    end
+    name = tostring(name or "")
+    if name == "" then return end
+
+    -- Debounce anti spam event (terutama saat addHook & setOnValue aktif bersamaan)
+    local now = getClockSafe()
+    local isButton = (name:sub(1, 7) == "ap_btn_")
+    if isButton then
+        if lastAliasEventTime[name] and (now - lastAliasEventTime[name]) < 0.25 then
+            return
+        end
+        lastAliasEventTime[name] = now
+    else
+        local evKey = name .. "=" .. tostring(val)
+        if lastAliasEventTime[evKey] and (now - lastAliasEventTime[evKey]) < 0.08 then
+            return
+        end
+        lastAliasEventTime[evKey] = now
+    end
+
+    if name == "ap_run_power" then
+        if val == true or val == 1 then
+            startBot()
+        else
+            stopBot()
+        end
+    elseif name == "ap_btn_stop" then
+        stopBot()
+    elseif name == "ap_pause_toggle" then
+        STATE.paused = (val == true or val == 1)
+        setStatus(STATE.paused and "Bot Dijeda" or "Bot Dilanjutkan")
+    elseif name == "ap_toggle_mode_3zigzag" then
+        CFG.plant_mode = (val == true or val == 1) and "3zigzag" or "1by1"
+        persistConfig()
+        updatePowerStatusList()
+    elseif name == "ap_toggle_splice" then
+        CFG.splice_mode = (val == true or val == 1)
+        persistConfig()
+        updatePowerStatusList()
+        updateSeedStatusDisplay()
+    elseif name == "ap_input_seed_1" then
+        local num = tonumber(val)
+        if num and num > 0 then
+            STATE.buf_seed_1_id = math.floor(num)
+            updateSeedStatusDisplay()
+        end
+    elseif name == "ap_input_seed_2" then
+        local num = tonumber(val)
+        if num and num > 0 then
+            STATE.buf_seed_2_id = math.floor(num)
+            updateSeedStatusDisplay()
+        end
+    elseif name == "ap_btn_save_seeds" then
+        local s1 = STATE.buf_seed_1_id or CFG.seed_1_id
+        local s2 = STATE.buf_seed_2_id or CFG.seed_2_id
+        s1 = ensureSeedID(s1)
+        if CFG.splice_mode and s2 and s2 > 0 then
+            s2 = ensureSeedID(s2)
+        end
+        CFG.seed_1_id = s1
+        CFG.seed_1_name = resolveSeedName(s1)
+        STATE.buf_seed_1_id = s1
+        if CFG.splice_mode then
+            CFG.seed_2_id = s2
+            CFG.seed_2_name = resolveSeedName(s2)
+            STATE.buf_seed_2_id = s2
+        end
+        persistConfig()
+        if editValue then
+            pcall(editValue, "ap_input_seed_1", tostring(CFG.seed_1_id))
+            if CFG.splice_mode then
+                pcall(editValue, "ap_input_seed_2", tostring(CFG.seed_2_id))
+            end
+        end
+        updateSeedStatusDisplay()
+        updatePowerStatusList()
+        local msg = string.format("[OK] Berhasil Disimpan: Seed 1 = %s (ID: %d)", CFG.seed_1_name, CFG.seed_1_id)
+        if CFG.splice_mode and CFG.seed_2_id and CFG.seed_2_id > 0 then
+            msg = msg .. string.format(" | Seed 2 = %s (ID: %d)", CFG.seed_2_name, CFG.seed_2_id)
+        end
+        addLog(msg)
+        if sendNotification then pcall(sendNotification, msg) end
+    elseif name == "ap_manual_world_input" then
+        CFG.manual_world_text = tostring(val or "")
+        savePrefs(CFG)
+    elseif name == "ap_manual_door_input" then
+        CFG.manual_door_text = tostring(val or "")
+        savePrefs(CFG)
+    elseif name == "ap_manual_stor_input" then
+        CFG.manual_storage_text = tostring(val or "")
+        savePrefs(CFG)
+    elseif name == "ap_manual_stor_door_input" then
+        CFG.manual_stor_door = tostring(val or "")
+        savePrefs(CFG)
+    elseif name == "ap_btn_add_world" then
+        local rawW = tostring(CFG.manual_world_text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local rawD = tostring(CFG.manual_door_text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if rawW ~= "" then
+            local tokenToAdd = rawW
+            if rawD ~= "" and not rawW:find("[:|]") then
+                tokenToAdd = rawW .. ":" .. rawD
+            end
+            local added, dups, ignored, summary = parseAndValidateWorldBatch(tokenToAdd, false)
+            if added == 0 and not rawW:find("[:|,;%s]") then
+                local parsed = parseWorldEntryToken(rawW, rawD)
+                if parsed and parsed.name ~= "" then
+                    if not isWorldInList(CFG.world_list, parsed.name) then
+                        table.insert(CFG.world_list, parsed)
+                        added = 1
+                    end
+                end
+            end
+            if added > 0 then
+                CFG.manual_world_text = ""
+                CFG.manual_door_text = ""
+                if editValue then
+                    pcall(editValue, "ap_manual_world_input", "")
+                    pcall(editValue, "ap_manual_door_input", "")
+                end
+                persistConfig()
+                updateWorldDisplayList()
+                if sendNotification then pcall(sendNotification, "World Farm ditambahkan!") end
+            else
+                if sendNotification then pcall(sendNotification, "World sudah ada atau tidak valid!") end
+            end
+        end
+    elseif name == "ap_btn_add_cur_world" then
+        local curW = getCurrentWorldSafe()
+        if curW ~= "" and curW ~= "EXIT" then
+            local rawD = tostring(CFG.manual_door_text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            if not isWorldInList(CFG.world_list, curW) then
+                table.insert(CFG.world_list, { name = curW, door = rawD, done = false, status = "ANTRI" })
+                CFG.manual_door_text = ""
+                if editValue then pcall(editValue, "ap_manual_door_input", "") end
+                persistConfig()
+                updateWorldDisplayList()
+                local dTag = (rawD ~= "") and (":" .. rawD) or ""
+                if sendNotification then pcall(sendNotification, "World Farm ditambahkan: " .. curW .. dTag) end
+            else
+                if sendNotification then pcall(sendNotification, "World saat ini sudah ada di antrean!") end
+            end
+        end
+    elseif name == "ap_btn_clear_worlds" then
+        CFG.world_list = {}
+        persistConfig()
+        updateWorldDisplayList()
+        if sendNotification then pcall(sendNotification, "Daftar World Farm dikosongkan!") end
+    elseif name == "ap_btn_reset_status" then
+        local cnt = 0
+        for _, w in ipairs(CFG.world_list) do
+            w.done = false
+            w.status = "ANTRI"
+            cnt = cnt + 1
+        end
+        STATE.active_world_idx = 1
+        persistConfig()
+        updateWorldDisplayList()
+        local msg = string.format("Status %d World Farm di-reset ke ANTRE! Siap ditanam ulang.", cnt)
+        addLog(msg)
+        if sendNotification then pcall(sendNotification, msg) end
+    elseif name == "ap_btn_view_worlds" or name == "ap_btn_paste_worlds" or name == "ap_btn_copy_all_worlds" then
+        openWorldListManagerDialog()
+    elseif name == "ap_btn_save_worlds" then
+        savePlantWorldsToFile(false)
+    elseif name == "ap_btn_load_worlds" then
+        loadPlantWorldsFromFile()
+    elseif name == "ap_btn_add_storage" then
+        local rawW = tostring(CFG.manual_storage_text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local rawD = tostring(CFG.manual_stor_door or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if rawW ~= "" then
+            local tokenToAdd = rawW
+            if rawD ~= "" and not rawW:find("[:|]") then
+                tokenToAdd = rawW .. ":" .. rawD
+            end
+            local added, dups, ignored, summary = parseAndValidateStorageBatch(tokenToAdd, false)
+            if added == 0 and not rawW:find("[:|,;%s]") then
+                local parsed = parseWorldEntryToken(rawW, rawD)
+                if parsed and parsed.name ~= "" then
+                    if not isWorldInList(CFG.storage_world_list, parsed.name) then
+                        table.insert(CFG.storage_world_list, { name = parsed.name, door = parsed.door })
+                        added = 1
+                    end
+                end
+            end
+            if added > 0 then
+                CFG.manual_storage_text = ""
+                CFG.manual_stor_door = ""
+                if editValue then
+                    pcall(editValue, "ap_manual_stor_input", "")
+                    pcall(editValue, "ap_manual_stor_door_input", "")
+                end
+                persistConfig()
+                updateStorageDisplayList()
+                if sendNotification then pcall(sendNotification, "World Storage ditambahkan!") end
+            else
+                if sendNotification then pcall(sendNotification, "Storage sudah ada atau tidak valid!") end
+            end
+        end
+    elseif name == "ap_btn_clear_storages" then
+        CFG.storage_world_list = {}
+        persistConfig()
+        updateStorageDisplayList()
+        if sendNotification then pcall(sendNotification, "Daftar Storage dikosongkan!") end
+    elseif name == "ap_btn_view_storages" or name == "ap_btn_paste_storages" or name == "ap_btn_copy_all_storages" then
+        openStorageListManagerDialog()
+    elseif name == "ap_btn_save_storages" then
+        savePlantStoragesToFile()
+    elseif name == "ap_btn_load_storages" then
+        loadPlantStoragesFromFile()
+    elseif name == "ap_slider_min_bp" then
+        CFG.min_seed_bp = tonumber(val) or CFG.min_seed_bp
+        savePrefs(CFG)
+    elseif name == "ap_slider_target_bp" then
+        CFG.target_seed_bp = tonumber(val) or CFG.target_seed_bp
+        savePrefs(CFG)
+    elseif name == "ap_slider_collect_range" then
+        CFG.collect_range = tonumber(val) or CFG.collect_range
+        savePrefs(CFG)
+    elseif name == "ap_slider_plant_delay" then
+        if not isSyncingDelay then
+            local d = math.max(10, math.min(5000, math.floor(tonumber(val) or 180)))
+            if d ~= CFG.plant_delay then
+                CFG.plant_delay = d
+                savePrefs(CFG)
+                if editValue then
+                    isSyncingDelay = true
+                    pcall(editValue, "ap_input_plant_delay", tostring(CFG.plant_delay))
+                    isSyncingDelay = false
+                end
+            end
+        end
+    elseif name == "ap_input_plant_delay" then
+        if not isSyncingDelay then
+            local d = math.max(10, math.min(5000, math.floor(tonumber(val) or 180)))
+            if d ~= CFG.plant_delay then
+                CFG.plant_delay = d
+                savePrefs(CFG)
+                if editValue then
+                    isSyncingDelay = true
+                    pcall(editValue, "ap_slider_plant_delay", CFG.plant_delay)
+                    isSyncingDelay = false
+                end
+                if sendNotification then pcall(sendNotification, "Delay tanam: " .. CFG.plant_delay .. " ms") end
+            end
+        end
+    elseif name == "ap_slider_splice_delay" then
+        if not isSyncingDelay then
+            local d = math.max(10, math.min(5000, math.floor(tonumber(val) or 180)))
+            if d ~= CFG.splice_delay then
+                CFG.splice_delay = d
+                savePrefs(CFG)
+                if editValue then
+                    isSyncingDelay = true
+                    pcall(editValue, "ap_input_splice_delay", tostring(CFG.splice_delay))
+                    isSyncingDelay = false
+                end
+            end
+        end
+    elseif name == "ap_input_splice_delay" then
+        if not isSyncingDelay then
+            local d = math.max(10, math.min(5000, math.floor(tonumber(val) or 180)))
+            if d ~= CFG.splice_delay then
+                CFG.splice_delay = d
+                savePrefs(CFG)
+                if editValue then
+                    isSyncingDelay = true
+                    pcall(editValue, "ap_slider_splice_delay", CFG.splice_delay)
+                    isSyncingDelay = false
+                end
+                if sendNotification then pcall(sendNotification, "Jeda splice: " .. CFG.splice_delay .. " ms") end
+            end
+        end
+    elseif name == "ap_slider_step_delay" then
+        CFG.step_delay = tonumber(val) or CFG.step_delay
+        savePrefs(CFG)
+    elseif name == "ap_slider_warp_delay" then
+        CFG.warp_delay = tonumber(val) or CFG.warp_delay
+        savePrefs(CFG)
+    elseif name == "ap_toggle_ignore_gems" then
+        CFG.ignore_gems = (val == true or val == 1)
+        persistConfig()
+    elseif name == "ap_toggle_modfly" then
+        CFG.use_modfly = (val == true or val == 1)
+        persistConfig()
+        applyCheatToggles()
+    elseif name == "ap_toggle_anti_lava" then
+        CFG.anti_lava = (val == true or val == 1)
+        persistConfig()
+        applyCheatToggles()
+    elseif name == "ap_toggle_reconnect" then
+        CFG.auto_reconnect = (val == true or val == 1)
+        persistConfig()
+        applyCheatToggles()
+    elseif name == "ap_toggle_fix_splice" then
+        CFG.auto_clear_failed_splice = (val == true or val == 1)
+        persistConfig()
+        if sendNotification then
+            pcall(sendNotification, "Auto Fix Gagal Splice: " .. (CFG.auto_clear_failed_splice and "AKTIF" or "NONAKTIF"))
+        end
+    elseif name == "ap_btn_clear_logs" then
+        STATE.logs = {}
+        STATE.error_logs = {}
+        STATE.error_count = 0
+        updateLogDisplayList()
+    elseif name == "ap_toggle_err_only" then
+        STATE.console_errors_only = (val == true or val == 1)
+        updateLogDisplayList()
+    elseif name == "ap_btn_refresh_bag" then
+        syncInventoryCache()
+    end
+end
+
+-- Alias global OnValue & onValue agar dipanggil oleh engine Growlauncher di semua platform
+function OnValue(typeVal, name, val)
+    local ok, err = pcall(handlePlantUIValue, typeVal, name, val)
+    if not ok then
+        addLog("[Plant UI Err] " .. tostring(err))
+    end
+end
+onValue = OnValue
+
+local ALL_UI_ALIASES = {
+    "ap_run_power", "ap_btn_stop", "ap_pause_toggle", "ap_toggle_mode_3zigzag",
+    "ap_toggle_splice", "ap_input_seed_1", "ap_input_seed_2", "ap_btn_save_seeds",
+    "ap_manual_world_input", "ap_manual_door_input", "ap_btn_add_world",
+    "ap_btn_add_cur_world", "ap_btn_view_worlds", "ap_btn_reset_status", "ap_btn_clear_worlds", "ap_btn_save_worlds",
+    "ap_btn_load_worlds", "ap_slider_min_bp", "ap_slider_target_bp", "ap_slider_collect_range",
+    "ap_manual_stor_input", "ap_manual_stor_door_input", "ap_btn_add_storage", "ap_btn_view_storages",
+    "ap_btn_save_storages", "ap_btn_load_storages", "ap_btn_clear_storages", "ap_input_plant_delay",
+    "ap_slider_plant_delay", "ap_input_splice_delay", "ap_slider_splice_delay", "ap_slider_step_delay",
+    "ap_slider_warp_delay", "ap_toggle_ignore_gems", "ap_toggle_modfly", "ap_toggle_anti_lava",
+    "ap_toggle_reconnect", "ap_toggle_fix_splice", "ap_btn_clear_logs", "ap_toggle_err_only", "ap_btn_refresh_bag"
+}
+
+-- ============================================================================
+
+
+-- Registrasi Native UI ke GrowLauncher
+if addHook then
+    pcall(addHook, OnValue, "onvalue")
+end
+_G.OnValue = OnValue
+_G.onValue = OnValue
+
+local okRegPlant, errRegPlant = pcall(registerNativePlantUI)
+if not okRegPlant then
+    addLog("[Plant UI Err] Gagal registrasi Native UI: " .. tostring(errRegPlant))
+end
+
+pcall(updatePowerStatusList)
+pcall(updateSeedStatusDisplay)
+pcall(updateWorldDisplayList)
+pcall(updateStorageDisplayList)
+pcall(updateFileInfoDisplayList)
+pcall(updateLogDisplayList)
+pcall(syncInventoryCache)
+
+if setOnValue then
+    for _, aliasName in ipairs(ALL_UI_ALIASES) do
+        pcall(setOnValue, aliasName, function(a1, a2, a3)
+            if a2 == aliasName then
+                OnValue(a1, a2, a3)
+            elseif a1 == aliasName then
+                OnValue(0, a1, a2)
+            else
+                OnValue(0, aliasName, a1)
+            end
+        end)
+    end
+end
+
+if applyHook then pcall(applyHook) end
+if ApplyHook then pcall(ApplyHook) end
+
+-- Terapkan cheat saat startup tanpa membuka popup dialog otomatis
 if runCoroutine then
     pcall(runCoroutine, function()
         safeSleep(200)
         pcall(applyCheatToggles)
-        showPlantMainDialog()
     end)
 elseif runThread then
     pcall(runThread, function()
         safeSleep(200)
         pcall(applyCheatToggles)
-        showPlantMainDialog()
     end)
 else
     pcall(applyCheatToggles)
-    pcall(showPlantMainDialog)
 end
+

@@ -10,17 +10,31 @@ local PREF_FILE      = "boren_auto_plant_prefs.json"
 -- ============================================================================
 -- 1. PREFERENCES & DEFAULT CONFIGURATION
 -- ============================================================================
-local pref = nil
-pcall(function()
-    if preferences and preferences.new then
-        pref = preferences:new(PREF_FILE)
+local ok_pref, PreferencesMod = pcall(require, "Preferences")
+if not (ok_pref and PreferencesMod) then
+    ok_pref, PreferencesMod = pcall(require, "preferences")
+end
+if not (ok_pref and PreferencesMod) and Preferences then
+    ok_pref = true
+    PreferencesMod = Preferences
+end
+if not (ok_pref and PreferencesMod) and preferences then
+    ok_pref = true
+    PreferencesMod = preferences
+end
+
+local saved = nil
+if ok_pref and PreferencesMod and PreferencesMod.new then
+    local ok_inst, inst = pcall(function()
+        local p = PreferencesMod:new("boren_plant_v2.json")
+        if p and p.load then pcall(p.load, p) end
+        return p
+    end)
+    if ok_inst and inst then
+        saved = inst
     end
-end)
-pcall(function()
-    if not pref and Preferences and Preferences.new then
-        pref = Preferences:new(PREF_FILE)
-    end
-end)
+end
+local pref = saved
 
 local function isSystemWindows()
     if package and package.config and package.config:sub(1, 1) == "\\" then
@@ -225,6 +239,129 @@ local function savePrefs(cfg_table)
     if pref then pcall(doSave, pref) end
 end
 
+-- Backup Konfigurasi Persisten ke File txt di Folder Download
+local function saveConfigFileBackup()
+    local lines = {
+        "seed_1_id=" .. tostring(CFG.seed_1_id or 17),
+        "seed_1_name=" .. tostring(CFG.seed_1_name or "Grass Seed"),
+        "seed_2_id=" .. tostring(CFG.seed_2_id or 0),
+        "seed_2_name=" .. tostring(CFG.seed_2_name or "None"),
+        "splice_mode=" .. (CFG.splice_mode and "1" or "0"),
+        "plant_mode=" .. tostring(CFG.plant_mode or "3zigzag"),
+        "use_modfly=" .. (CFG.use_modfly and "1" or "0"),
+        "anti_lava=" .. (CFG.anti_lava and "1" or "0"),
+        "auto_reconnect=" .. (CFG.auto_reconnect and "1" or "0"),
+        "ignore_gems=" .. (CFG.ignore_gems and "1" or "0"),
+        "plant_delay=" .. tostring(CFG.plant_delay or 180),
+        "splice_delay=" .. tostring(CFG.splice_delay or 180),
+        "step_delay=" .. tostring(CFG.step_delay or 110),
+        "warp_delay=" .. tostring(CFG.warp_delay or 3500),
+        "target_seed_bp=" .. tostring(CFG.target_seed_bp or 150),
+    }
+    writeTextFileIfExists("boren_plant_config.txt", table.concat(lines, "\n"))
+end
+
+local function loadConfigFileBackup()
+    local raw = readTextFileIfExists("boren_plant_config.txt")
+    if not raw or raw == "" then return end
+    for line in raw:gmatch("[^\r\n]+") do
+        local k, v = line:match("^([^=]+)=(.*)$")
+        if k and v then
+            k = k:gsub("^%s+", ""):gsub("%s+$", "")
+            v = v:gsub("^%s+", ""):gsub("%s+$", "")
+            if k == "seed_1_id" then
+                local numVal = tonumber(v)
+                if numVal and numVal > 0 then CFG.seed_1_id = ensureSeedID(numVal) end
+            elseif k == "seed_1_name" then CFG.seed_1_name = v
+            elseif k == "seed_2_id" then
+                local numVal = tonumber(v)
+                if numVal and numVal > 0 then CFG.seed_2_id = ensureSeedID(numVal) else CFG.seed_2_id = 0 end
+            elseif k == "seed_2_name" then CFG.seed_2_name = v
+            elseif k == "splice_mode" then CFG.splice_mode = (v == "1")
+            elseif k == "plant_mode" then CFG.plant_mode = v
+            elseif k == "use_modfly" then CFG.use_modfly = (v == "1")
+            elseif k == "anti_lava" then CFG.anti_lava = (v == "1")
+            elseif k == "auto_reconnect" then CFG.auto_reconnect = (v == "1")
+            elseif k == "ignore_gems" then CFG.ignore_gems = (v == "1")
+            elseif k == "plant_delay" then CFG.plant_delay = tonumber(v) or CFG.plant_delay
+            elseif k == "splice_delay" then CFG.splice_delay = tonumber(v) or CFG.splice_delay
+            elseif k == "step_delay" then CFG.step_delay = tonumber(v) or CFG.step_delay
+            elseif k == "warp_delay" then CFG.warp_delay = tonumber(v) or CFG.warp_delay
+            elseif k == "target_seed_bp" then CFG.target_seed_bp = tonumber(v) or CFG.target_seed_bp
+            end
+        end
+    end
+end
+
+local function savePlantWorldsToFile(silent)
+    if not CFG or not CFG.world_list or type(CFG.world_list) ~= "table" then return false end
+    local exportLines = {}
+    for _, e in ipairs(CFG.world_list) do
+        local line = (e.door and e.door ~= "") and (e.name .. ":" .. e.door) or e.name
+        table.insert(exportLines, line)
+    end
+    local exportTxt = table.concat(exportLines, "\n")
+    local fn = (CFG and CFG.world_file_name) or "boren_plant_worlds.txt"
+    local wrote = writeTextFileIfExists(fn, exportTxt)
+
+    if not silent then
+        local summary = string.format("Tersimpan %d world farm ke %s & file Download.", #CFG.world_list, fn)
+        addLog("[Save World] " .. summary)
+        if sendNotification then pcall(sendNotification, summary) end
+    end
+    return wrote
+end
+
+local function loadPlantWorldsFromFile()
+    local fn = (CFG and CFG.world_file_name) or "boren_plant_worlds.txt"
+    local raw = readTextFileIfExists(fn)
+    if raw and raw ~= "" then
+        local added, dups, ignored, summary = parseAndValidateWorldBatch(raw, true)
+        addLog(string.format("[Load World] Berhasil memuat %d world dari %s", added, fn))
+        if sendNotification then pcall(sendNotification, string.format("Berhasil memuat %d world dari file!", added)) end
+    else
+        addLog("[Load World] File world tidak ditemukan atau kosong!")
+        if sendNotification then pcall(sendNotification, "File world belum ada atau kosong!") end
+    end
+end
+
+local function savePlantStoragesToFile(silent)
+    if not CFG or not CFG.storage_world_list or type(CFG.storage_world_list) ~= "table" then return false end
+    local exportLines = {}
+    for _, e in ipairs(CFG.storage_world_list) do
+        local line = (e.door and e.door ~= "") and (e.name .. ":" .. e.door) or e.name
+        table.insert(exportLines, line)
+    end
+    local exportTxt = table.concat(exportLines, "\n")
+    local fn = (CFG and CFG.storage_file_name) or "boren_plant_storage.txt"
+    local wrote = writeTextFileIfExists(fn, exportTxt)
+    writeTextFileIfExists("boren_plant_storages.txt", exportTxt)
+
+    if not silent then
+        local summary = string.format("Tersimpan %d gudang ke %s & file Download.", #CFG.storage_world_list, fn)
+        addLog("[Save Storage] " .. summary)
+        if sendNotification then pcall(sendNotification, summary) end
+    end
+    return wrote
+end
+
+local function loadPlantStoragesFromFile()
+    local fn = (CFG and CFG.storage_file_name) or "boren_plant_storage.txt"
+    local raw = readTextFileIfExists(fn)
+    if not raw or raw == "" then
+        raw = readTextFileIfExists("boren_plant_storages.txt")
+        if raw and raw ~= "" then fn = "boren_plant_storages.txt" end
+    end
+    if raw and raw ~= "" then
+        local added, dups, ignored, summary = parseAndValidateStorageBatch(raw, true)
+        addLog(string.format("[Load Storage] Berhasil memuat %d gudang dari %s", added, fn))
+        if sendNotification then pcall(sendNotification, string.format("Berhasil memuat %d gudang dari file!", added)) end
+    else
+        addLog("[Load Storage] File gudang tidak ditemukan atau kosong!")
+        if sendNotification then pcall(sendNotification, "File gudang belum ada atau kosong!") end
+    end
+end
+
 local function isWorldInList(wList, worldName)
     local wTarget = tostring(worldName or ""):upper():gsub("%s+", "")
     if wTarget == "" or type(wList) ~= "table" then return false end
@@ -341,10 +478,10 @@ local CFG = {
     -- Mode & Fitur Tanam
     plant_mode          = loadPref("plant_mode", "3zigzag"),    -- "3zigzag"| "1by1"
     splice_mode         = loadPref("splice_mode", false),       -- true = splice 2 seed | false = 1 seed
-    seed_1_id           = tonumber(loadPref("seed_1_id", 3)) or 3,       -- Default Dirt Seed
-    seed_1_name         = tostring(loadPref("seed_1_name", "Dirt Seed")),
-    seed_2_id           = tonumber(loadPref("seed_2_id", 15)) or 15,     -- Default Rock Seed
-    seed_2_name         = tostring(loadPref("seed_2_name", "Rock Seed")),
+    seed_1_id           = tonumber(loadPref("seed_1_id", 17)) or 17,     -- Default Grass Seed (#17)
+    seed_1_name         = tostring(loadPref("seed_1_name", "Grass Seed")),
+    seed_2_id           = tonumber(loadPref("seed_2_id", 0)) or 0,
+    seed_2_name         = tostring(loadPref("seed_2_name", "None")),
 
     -- Delay & Kecepatan (ms)
     plant_delay         = tonumber(loadPref("plant_delay", 180)) or 180,
@@ -384,6 +521,9 @@ local CFG = {
 if type(CFG.world_list) ~= "table" then CFG.world_list = {} end
 if type(CFG.storage_world_list) ~= "table" then CFG.storage_world_list = {} end
 
+-- Muat pengaturan tersimpan dari file config
+pcall(loadConfigFileBackup)
+
 -- ============================================================================
 -- 2. RUNTIME STATE & LOGGER
 -- ============================================================================
@@ -422,26 +562,65 @@ local STATE = {
     reconnecting        = false,
 }
 
--- Forward Declarations
-local updatePowerStatusList
-local updateSeedStatusDisplay
-local updateWorldDisplayList
-local updateStorageDisplayList
-local updateFileInfoDisplayList
-local updateBagDisplayList
-local syncInventoryCache
-local updateLogDisplayList
-local openWorldListManagerDialog
-local openEditWorldEntryDialog
-local openStorageListManagerDialog
-local openEditStorageEntryDialog
-local openPasteWorldListDialog
-local openCopyAllWorldsDialog
-local parseAndValidateWorldBatch
-local parseAndValidateStorageBatch
-local resolvePickedItemID
-local savePlantWorldsToFile
-local savePlantStoragesToFile
+-- UI & Shield State
+local UI_STATE = {
+    touch_shield = false
+}
+_G.UI_STATE = UI_STATE
+_G.__BOREN_APEX_UI_STATE = UI_STATE
+
+
+-- Forward Declarations (Safe Initialized Functions - Anti-Nil)
+local updatePowerStatusList = function() end
+local updateSeedStatusDisplay = function() end
+local updateWorldDisplayList = function() end
+local updateStorageDisplayList = function() end
+local updateFileInfoDisplayList = function() end
+local updateBagDisplayList = function() end
+local syncInventoryCache = function() end
+local updateLogDisplayList = function() end
+local showClientDialog = function(d) return false end
+local safeSendRawDialog = function(d) return false end
+local showPlantMainDialog = function() end
+local showPlantSettingsDialog = function() end
+local showPlantSeedsDialog = function() end
+local showPlantSetSeed1Dialog = function() end
+local showPlantSetSeed2Dialog = function() end
+local showPlantAddCurrentWorldDialog = function(cw) end
+local showPlantQueueDialog = function() end
+local showPlantAddWorldDialog = function() end
+local showPlantQueueBatchDialog = function() end
+local showPlantQueueListDialog = function() end
+local showPlantQueueFileDialog = function() end
+local showPlantStorageDialog = function() end
+local showPlantAddStorageDialog = function() end
+local showPlantStorageThreshDialog = function() end
+local showPlantStorageListDialog = function() end
+local showPlantStorageFileDialog = function() end
+local showPlantPacingDialog = function() end
+local showPlantLogsDialog = function() end
+local showPlantItemSearchDialog = function(q, r) end
+local openWorldListManagerDialog = function() end
+local openEditWorldEntryDialog = function(idx) end
+local openStorageListManagerDialog = function() end
+local openEditStorageEntryDialog = function(idx) end
+local openPasteWorldListDialog = function() end
+local openCopyAllWorldsDialog = function() end
+local parseAndValidateWorldBatch = function(t, r) return 0, 0, 0, "" end
+local parseAndValidateStorageBatch = function(t, r) return 0, 0, 0, "" end
+local resolvePickedItemID = function(id) return id end
+local getCurrentWorldSafe = function() return "" end
+
+getCurrentWorldSafe = function()
+    local fn = getCurrentWorldName or getWorld or getCurrentWorld
+    if not fn then return "" end
+    local ok, res = pcall(fn)
+    if ok and res then
+        if type(res) == "string" then return res:upper() end
+        if type(res) == "table" and res.name then return tostring(res.name):upper() end
+    end
+    return ""
+end
 
 -- JSON Encoder Sederhana
 local function jsonEncode(val)
@@ -516,90 +695,257 @@ end
 
 local function persistConfig(silentFileSave)
     savePrefs(CFG)
+    pcall(saveConfigFileBackup)
     if silentFileSave ~= false then
-        if savePlantWorldsToFile then pcall(savePlantWorldsToFile, true) end
-        if savePlantStoragesToFile then pcall(savePlantStoragesToFile, true) end
+        pcall(savePlantWorldsToFile, true)
+        pcall(savePlantStoragesToFile, true)
     end
 end
 
 -- ============================================================================
 -- 3. ITEM & INVENTORY HELPERS
 -- ============================================================================
-local SEED_NAMES = {
-    [3]   = "Dirt Seed",
-    [5]   = "Grass Seed",
-    [11]  = "Lava Seed",
-    [15]  = "Rock Seed",
-    [17]  = "Cave Background Seed",
-    [27]  = "Wood Block Seed",
-    [103] = "Wooden Platform Seed",
-    [340] = "Chandelier Seed",
-    [4585]= "Pepper Tree Seed",
-    [5667]= "Laser Grid Seed",
+-- ============================================================================
+-- 5B. BOREN ITEM DATABASE & SEED RESOLVER ENGINE (16.480 ITEM DARI ITEM_DATABASE.TXT)
+-- ============================================================================
+local BOREN_ITEM_DB = {
+    loaded = false,
+    by_name = {},
+    by_id = {},
+    items_array = {},
+    total_items = 0
 }
+_G.BOREN_ITEM_DB = BOREN_ITEM_DB
+
+local COMMON_SEED_ALIASES = {
+    ["PEPPER"]            = 4585,
+    ["PEPPER TREE"]       = 4585,
+    ["PEPPER SEED"]       = 4585,
+    ["PEPPER TREE SEED"]  = 4585,
+    ["LGRID"]             = 5667,
+    ["L-GRID"]            = 5667,
+    ["LASER GRID"]        = 5667,
+    ["LASER GRID SEED"]   = 5667,
+    ["CHAND"]             = 341,
+    ["CHANDELIER"]        = 341,
+    ["CHANDELIER SEED"]   = 341,
+    ["GRASS"]             = 881,
+    ["GRASS SEED"]        = 881,
+    ["DIRT"]              = 3,
+    ["DIRT SEED"]         = 3,
+    ["ROCK"]              = 15,
+    ["ROCK SEED"]         = 15,
+    ["CAVE"]              = 17,
+    ["CAVE SEED"]         = 17,
+    ["CAVE BG"]           = 17,
+    ["LAVA"]              = 11,
+    ["LAVA SEED"]         = 11,
+    ["WOOD"]              = 27,
+    ["WOOD BLOCK"]        = 27,
+    ["WOOD SEED"]         = 27,
+    ["PLATFORM"]          = 103,
+    ["WOODEN PLATFORM"]   = 103,
+    ["FISHTANK"]          = 1043,
+    ["FISH TANK"]         = 1043,
+    ["FISH TANK SEED"]    = 1043,
+    ["SHELF"]             = 1523,
+    ["DISPLAY SHELF"]     = 1523,
+    ["BELL"]              = 2595,
+    ["MAGIC BELL"]        = 2595,
+    ["SOIL"]              = 8773,
+    ["FERTILE SOIL"]      = 8773,
+    ["SOIL SEED"]         = 8773,
+}
+
+local SEARCH_PATHS_ITEM_DB = {
+    "item_database.txt",
+    "script/item_database.txt",
+    "script/component/item_database.txt",
+    "sc_plant_dialog/item_database.txt",
+    "/storage/emulated/0/Android/media/launcher.powerkuy.growlauncher/ScriptLua/item_database.txt",
+    "/storage/emulated/0/Android/data/launcher.powerkuy.growlauncher/files/ScriptLua/item_database.txt",
+    "/storage/emulated/0/Download/item_database.txt"
+}
+
+function BOREN_ITEM_DB:findFile()
+    for _, path in ipairs(SEARCH_PATHS_ITEM_DB) do
+        local okF, fh = pcall(io.open, path, "r")
+        if okF and fh then
+            fh:close()
+            return path
+        end
+    end
+    return nil
+end
+
+function BOREN_ITEM_DB:load()
+    if self.loaded then return true, self.total_items end
+    local filePath = self:findFile()
+    local rawText = nil
+
+    if filePath then
+        local okF, fh = pcall(io.open, filePath, "r")
+        if okF and fh then
+            rawText = fh:read("*a")
+            fh:close()
+        end
+    end
+
+    -- Cloud Fallback jika file lokal belum ada di perangkat
+    if (not rawText or #rawText < 100) and fetch then
+        local okFetch, res = pcall(fetch, "https://raw.githubusercontent.com/rendhi69/data-_id_item/main/item_database.txt")
+        if okFetch and res and type(res) == "string" and #res > 1000 then
+            rawText = res
+            local okW, fhW = pcall(io.open, "item_database.txt", "w")
+            if okW and fhW then
+                fhW:write(res)
+                fhW:close()
+            end
+        end
+    end
+
+    if rawText and #rawText > 100 then
+        self.by_name = {}
+        self.by_id = {}
+        self.items_array = {}
+        local count = 0
+        for line in rawText:gmatch("[^\r\n]+") do
+            local clean = line:gsub("^%s+", ""):gsub("%s+$", "")
+            if clean ~= "" and clean:sub(1, 2) ~= "--" and clean:sub(1, 1) ~= "#" then
+                local name, idStr = clean:match("^([^=]+)%s*=%s*(%d+)$")
+                if name and idStr then
+                    local id = tonumber(idStr)
+                    local nm = name:gsub("^%s+", ""):gsub("%s+$", "")
+                    if id and nm ~= "" then
+                        self.by_name[nm:upper()] = id
+                        self.by_id[id] = nm
+                        self.items_array[#self.items_array + 1] = { name = nm, id = id }
+                        count = count + 1
+                    end
+                end
+            end
+        end
+        self.total_items = count
+        self.loaded = (count > 0)
+        addLog(string.format("[Item Database] Berhasil memuat %d item dari %s!", count, filePath or "Cloud"))
+        return true, count
+    end
+
+    self.loaded = true
+    return false, 0
+end
+
+function BOREN_ITEM_DB:resolveName(idOrName)
+    if not self.loaded then self:load() end
+    local num = tonumber(idOrName)
+    if num and num > 0 then
+        num = math.floor(num)
+        if self.by_id[num] then return self.by_id[num] end
+        return "Item #" .. num
+    end
+    local s = tostring(idOrName or ""):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+    local alias = COMMON_SEED_ALIASES[s]
+    if alias and self.by_id[alias] then return self.by_id[alias] end
+    if self.by_name[s] then return self.by_id[self.by_name[s]] end
+    return tostring(idOrName or "")
+end
+
+function BOREN_ITEM_DB:resolveSeedID(input)
+    if not self.loaded then self:load() end
+    if not input then return 0, "" end
+
+    local num = tonumber(input)
+    if num ~= nil then
+        if num <= 0 then return 0, "NONAKTIF" end
+        num = math.floor(num)
+        -- Standar Growtopia: Jika user input block/tree (genap), jadikan seed (ID + 1)
+        local seedID = (num % 2 == 0) and (num + 1) or num
+        local name = self:resolveName(seedID)
+        return seedID, name
+    end
+
+    local s = tostring(input):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+    if s == "" or s == "0" or s == "NONE" or s == "NONAKTIF" or s == "OFF" then
+        return 0, "NONAKTIF"
+    end
+
+    if COMMON_SEED_ALIASES[s] then
+        local id = COMMON_SEED_ALIASES[s]
+        return id, self:resolveName(id)
+    end
+
+    if self.by_name[s] then
+        local id = self.by_name[s]
+        local seedID = (id % 2 == 0) and (id + 1) or id
+        return seedID, self:resolveName(seedID)
+    end
+
+    local seedKey = s .. " SEED"
+    if self.by_name[seedKey] then
+        local id = self.by_name[seedKey]
+        return id, self:resolveName(id)
+    end
+
+    for _, it in ipairs(self.items_array) do
+        local u = it.name:upper()
+        if u == s or u == seedKey or (u:find(s, 1, true) and u:find("SEED", 1, true)) then
+            local id = it.id
+            local seedID = (id % 2 == 0) and (id + 1) or id
+            return seedID, it.name
+        end
+    end
+
+    return 0, ""
+end
+
+function BOREN_ITEM_DB:search(query, maxResults)
+    if not self.loaded then self:load() end
+    maxResults = maxResults or 8
+    local results = {}
+    local q = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+    if q == "" then return results end
+
+    local qNum = tonumber(q)
+    if qNum and qNum > 0 and self.by_id[qNum] then
+        results[#results + 1] = { id = qNum, name = self.by_id[qNum] }
+    end
+
+    for _, it in ipairs(self.items_array) do
+        if it.name:upper():find(q, 1, true) then
+            if not qNum or it.id ~= qNum then
+                results[#results + 1] = it
+                if #results >= maxResults then break end
+            end
+        end
+    end
+    return results
+end
 
 local function getItemNameSafe(itemID)
     itemID = tonumber(itemID) or 0
     if itemID <= 0 then return "" end
-    if SEED_NAMES[itemID] then return SEED_NAMES[itemID] end
-
-    if getItemInfoByID then
-        local ok, info = pcall(getItemInfoByID, itemID)
-        if ok and info then
-            local okName, nameVal = pcall(function() return info.name end)
-            if okName and nameVal and nameVal ~= "" then
-                return tostring(nameVal)
-            end
-        end
-    end
-
-    if growtopia and growtopia.getItemName then
-        local ok, n = pcall(growtopia.getItemName, itemID)
-        if ok and n and n ~= "" then
-            return tostring(n)
-        end
-    end
-
-    if item_info_manager and item_info_manager.getItemName then
-        local ok, n = pcall(item_info_manager.getItemName, itemID)
-        if ok and n and n ~= "" then
-            return tostring(n)
-        end
-    end
-
-    if ItemInfo and ItemInfo.getItem then
-        local ok, info = pcall(ItemInfo.getItem, itemID)
-        if ok and info then
-            local okName, nameVal = pcall(function() return info.name end)
-            if okName and nameVal and nameVal ~= "" then
-                return tostring(nameVal)
-            end
-        end
-    end
-
-    return ""
+    return BOREN_ITEM_DB:resolveName(itemID)
 end
+_G.getItemNameSafe = getItemNameSafe
 
 local function ensureSeedID(itemID)
-    itemID = math.floor(tonumber(itemID) or 0)
+    itemID = tonumber(itemID) or 0
     if itemID <= 0 then return 0 end
-
-    -- Kasus 1: ID sudah ganjil (identifikasi standar Seed di Growtopia)
-    -- Contoh: Dirt Seed = 3, Lava Seed = 5, Rock Seed = 11, Cave Seed = 15, Pepper Seed = 4585, Laser Grid Seed = 5667
+    itemID = math.floor(itemID)
+    -- Jika ganjil, sudah dipastikan ID SEED di Growtopia
     if itemID % 2 == 1 then
         return itemID
     end
-
-    -- Kasus 2: ID genap (User memilih Block / Tree di tas backpack, bukan Seed-nya)
-    -- Sesuai standar Lucifer (Farhad Auto Harvest / Lucifer scripts):
-    -- Rumus resmi Growtopia: SeedID = BlockID + 1 !
-    -- Contoh: Cave Background (14) -> Cave Seed (15)
-    --         Pepper Tree (4584) -> Pepper Seed (4585)
-    --         Dirt (2) -> Dirt Seed (3)
-    --         Rock (10) -> Rock Seed (11)
-    --         Laser Grid (5666) -> Laser Grid Seed (5667)
+    -- Jika genap (Block/Tree), coba resolusi via database atau block + 1
+    if BOREN_ITEM_DB and BOREN_ITEM_DB.loaded then
+        local sID, _ = BOREN_ITEM_DB:resolveSeedID(itemID)
+        if sID and sID > 0 and sID % 2 == 1 then
+            return sID
+        end
+    end
     return itemID + 1
 end
+_G.ensureSeedID = ensureSeedID
 
 local function resolveSeedName(itemID)
     itemID = tonumber(itemID) or 0
@@ -656,6 +1002,12 @@ end
 local function getInvCount(itemID)
     itemID = tonumber(itemID) or 0
     if itemID <= 0 then return 0 end
+
+    -- Guard: Jangan pernah akses inventory C++ bila di Title Screen (mencegah SIGSEGV NULL pointer)
+    local curW = getCurrentWorldSafe()
+    if curW == "" or curW:upper() == "EXIT" then
+        return 0
+    end
 
     -- 1. Metode cepat C++ Growlauncher (Paling akurat & live)
     if growtopia and growtopia.checkInventoryCount then
@@ -764,6 +1116,11 @@ resolvePickedItemID = function(value)
 end
 
 syncInventoryCache = function()
+    local curW = getCurrentWorldSafe()
+    if curW == "" or curW:upper() == "EXIT" then
+        STATE.cached_inv = {}
+        return
+    end
     local inv = getInventorySafe()
     local map = {}
     for _, it in pairs(inv) do
@@ -1005,9 +1362,9 @@ updateFileInfoDisplayList = function()
     local okF, statusMsg = checkFileStatus(fullPath)
     local dirDisplay = (dir ~= "") and dir or "(Folder Download HP)"
     local rows = {
-        { "📁 Lokasi Folder", dirDisplay },
-        { "📄 Nama File Simpanan", fn },
-        { "🔍 Status File", okF and ("`2[ADA] `w" .. statusMsg) or ("`4[BELUM DISIMPAN] `oKlik 'Simpan ke Download'") },
+        { "[F] Lokasi Folder", dirDisplay },
+        { "[D] Nama File Simpanan", fn },
+        { "[?] Status File", okF and ("`2[ADA] `w" .. statusMsg) or ("`4[BELUM DISIMPAN] `oKlik 'Simpan ke Download'") },
         { "Lokasi Lengkap", fullPath }
     }
     pcall(editValue, "ap_file_info_list", jsonEncode(rows))
@@ -1023,18 +1380,83 @@ local function safeSleep(ms)
     if fn then pcall(fn, ms) end
 end
 
+local function setCheatToggle(name, enabled)
+    local val = (enabled == true)
+    if editToggle then
+        pcall(editToggle, name, val)
+    end
+    if editValue and editValue ~= editToggle then
+        pcall(editValue, name, val)
+    end
+    if setValue then
+        pcall(setValue, name, val)
+    end
+    if growlauncher and type(growlauncher) == "table" then
+        if growlauncher.editToggle then
+            pcall(growlauncher.editToggle, name, val)
+        end
+        if growlauncher.editValue and growlauncher.editValue ~= growlauncher.editToggle then
+            pcall(growlauncher.editValue, name, val)
+        end
+        if growlauncher.setValue then
+            pcall(growlauncher.setValue, name, val)
+        end
+    end
+end
+
 local function applyCheatToggles()
-    if not editToggle then return end
+    -- 1. ModFly: Terbang Bebas & Tembus Blok
     if CFG.use_modfly then
-        pcall(editToggle, "ModFly", true)
+        setCheatToggle("ModFly", true)
+        setCheatToggle("Mod Fly", true)
+        setCheatToggle("modfly", true)
+        setCheatToggle("Fly", true)
+    else
+        setCheatToggle("ModFly", false)
+        setCheatToggle("Mod Fly", false)
+        setCheatToggle("modfly", false)
+        setCheatToggle("Fly", false)
     end
+
+    -- 2. Anti Lava & Anti Bounce: Kebal Lava, Duri, & Pantulan Jamur/Bumper
     if CFG.anti_lava then
-        pcall(editToggle, "Anti Lava", true)
-        pcall(editToggle, "No Lava", true)
+        -- Anti-Lava aliases
+        setCheatToggle("Anti Lava", true)
+        setCheatToggle("No Lava", true)
+        setCheatToggle("Anti-Lava", true)
+        setCheatToggle("AntiLava", true)
+        setCheatToggle("anti_lava", true)
+        setCheatToggle("no_lava", true)
+        -- Anti-Bounce aliases
+        setCheatToggle("Anti Bounce", true)
+        setCheatToggle("No Bounce", true)
+        setCheatToggle("Anti-Bounce", true)
+        setCheatToggle("AntiBounce", true)
+        setCheatToggle("anti_bounce", true)
+        setCheatToggle("no_bounce", true)
+        setCheatToggle("Bounce", true)
+        -- Hazard immunity aliases
+        setCheatToggle("Anti Spike", true)
+        setCheatToggle("No Spike", true)
+        setCheatToggle("No Damage", true)
+        setCheatToggle("God Mode", true)
+    else
+        setCheatToggle("Anti Lava", false)
+        setCheatToggle("No Lava", false)
+        setCheatToggle("Anti-Lava", false)
+        setCheatToggle("AntiLava", false)
+        setCheatToggle("Anti Bounce", false)
+        setCheatToggle("No Bounce", false)
+        setCheatToggle("Anti-Bounce", false)
+        setCheatToggle("AntiBounce", false)
     end
+
+    -- 3. Auto Reconnect
     if CFG.auto_reconnect then
-        pcall(editToggle, "Auto Reconnect", true)
-        pcall(editToggle, "AutoReconnect", true)
+        setCheatToggle("Auto Reconnect", true)
+        setCheatToggle("AutoReconnect", true)
+        setCheatToggle("auto_reconnect", true)
+        setCheatToggle("Reconnect", true)
     end
 end
 
@@ -1046,6 +1468,13 @@ local function onSendPacketRawCollectHook(pkt)
 
     -- Packet Type 11 = PACKET_ITEM_ACTIVATE_OBJECT_REQUEST (Collect Object)
     local pktType = tonumber(pkt.type)
+        -- Touch Shield: Mencegah sentuhan saat form terbuka memukul pohon/blok di game
+        if _G.__BOREN_APEX_UI and _G.__BOREN_APEX_UI.open and not _G.__BOREN_APEX_UI.minimized and _G.__BOREN_APEX_UI_STATE and _G.__BOREN_APEX_UI_STATE.touch_shield then
+            if pktType == 3 or pktType == 7 then
+                return true -- Blokir punch & wrench saat form UI aktif
+            end
+        end
+
     if pktType == 11 then
         local objUID = tonumber(pkt.value) or 0
 
@@ -1054,19 +1483,24 @@ local function onSendPacketRawCollectHook(pkt)
             return true -- Blokir! Bot tidak mengambil item
         end
 
-        -- KASUS 2: Ignore Gems (Item ID 112 di Growtopia)
-        if CFG.ignore_gems then
-            local getObjsFn = getObjects or getObjectList
-            if getObjsFn then
-                local ok, objs = pcall(getObjsFn)
-                if ok and type(objs) == "table" then
-                    for _, obj in pairs(objs) do
-                        if obj and tonumber(obj.id) == objUID then
-                            if tonumber(obj.itemid) == 112 then
-                                return true -- Blokir gems! Gems tetap di lantai
-                            end
-                            break
+        -- KASUS 2: Ignore Gems & Blokir Item Block (Auto Plant HANYA untuk Seed)
+        local getObjsFn = getObjects or getObjectList
+        if getObjsFn then
+            local ok, objs = pcall(getObjsFn)
+            if ok and type(objs) == "table" then
+                for _, obj in pairs(objs) do
+                    if obj and tonumber(obj.id) == objUID then
+                        local oItem = tonumber(obj.itemid) or 0
+                        -- 1. Blokir Gems (Item ID 112)
+                        if CFG.ignore_gems and oItem == 112 then
+                            return true -- Blokir gems!
                         end
+                        -- 2. BLOKIR BLOCK (Semua item genap di Growtopia adalah Block/Tree)!
+                        -- Auto Plant HANYA mengambil Seed (ID ganjil). Jangan ambil block ke tas!
+                        if oItem > 0 and oItem % 2 == 0 then
+                            return true -- Blokir block!
+                        end
+                        break
                     end
                 end
             end
@@ -1614,9 +2048,9 @@ local function moveSafeTo(tx, ty)
     local pFn = FindPath or findPath
     if not pFn then return false end
 
-    -- Pastikan cheat ModFly aktif jika di-enable agar bot bisa bergerak bebas antar lantai
-    if CFG.use_modfly and editToggle then
-        pcall(editToggle, "ModFly", true)
+    -- Pastikan cheat ModFly, Anti-Lava, & Anti-Bounce tetap aktif selama bot bergerak
+    if CFG.use_modfly or CFG.anti_lava then
+        pcall(applyCheatToggles)
     end
 
     local startPx, startPy = getPlayerTilePos()
@@ -1749,8 +2183,8 @@ _G.__detectPlantableRows = detectPlantableRows
 -- ============================================================================
 local function sendPlantPacket(tx, ty, itemID)
     if not sendPacketRaw then return false end
-    itemID = tonumber(itemID) or 0
-    if itemID <= 0 then return false end
+    itemID = ensureSeedID(itemID)
+    if itemID <= 0 or itemID % 2 == 0 then return false end
 
     local okP, p = pcall(getLocal)
     local px = (okP and p and (p.posX or (p.pos and p.pos.x))) or (tx * 32)
@@ -1918,11 +2352,11 @@ end
 
 
 local function hasEnoughSeedInBackpack()
-    local s1 = CFG.seed_1_id
-    local s2 = CFG.seed_2_id
+    local s1 = ensureSeedID(CFG.seed_1_id)
+    local s2 = (CFG.splice_mode and CFG.seed_2_id and CFG.seed_2_id > 0) and ensureSeedID(CFG.seed_2_id) or 0
 
-    local bp1 = getInvCount(s1)
-    local bp2 = CFG.splice_mode and getInvCount(s2) or 999
+    local bp1 = (s1 > 0) and getInvCount(s1) or 0
+    local bp2 = (CFG.splice_mode and s2 > 0) and getInvCount(s2) or 999
 
     -- VALIDASI 1: Jika di tas masih ada seed (bp1 > 0 dan jika splice bp2 > 0),
     -- bot WAJIB menanam sampai habis (0 di tas). Jangan pernah ambil seed ke storage saat tas belum habis!
@@ -2111,53 +2545,205 @@ end
 -- ============================================================================
 -- 13. SEED STORAGE RESTOCK & AUTO-SKIP EMPTY STORAGE
 -- ============================================================================
+local function getUnifiedWorldObjects()
+    local getFn = getObjectList or getObjects or getWorldObjects
+    if not getFn then return {} end
+    local ok, objs = pcall(getFn)
+    if not ok or not objs then return {} end
+
+    local container = objs
+    pcall(function()
+        if type(objs) == "table" and objs.objects then
+            container = objs.objects
+        end
+    end)
+
+    local results = {}
+    local function parseObj(o)
+        if not o then return end
+        local t = type(o)
+        if t ~= "table" and t ~= "userdata" then return end
+
+        local itemID, uid, amt, rx, ry = nil, nil, nil, nil, nil
+        pcall(function() itemID = tonumber(o.itemid or o.itemId or o.item_id or o.itemID) end)
+        pcall(function() uid = tonumber(o.id or o.oid or o.uid or o.objID or o.netid) end)
+        pcall(function() amt = tonumber(o.amount or o.count or o.cnt or 1) or 1 end)
+        pcall(function()
+            if o.pos then
+                rx = tonumber(o.pos.x or o.pos[1])
+                ry = tonumber(o.pos.y or o.pos[2])
+            end
+        end)
+        if not rx then pcall(function() rx = tonumber(o.x or o.posX) end) end
+        if not ry then pcall(function() ry = tonumber(o.y or o.posY) end) end
+
+        if itemID and uid and rx and ry then
+            results[#results + 1] = {
+                id      = uid,
+                itemid  = itemID,
+                amount  = amt,
+                x       = rx,
+                y       = ry,
+                tileX   = math.floor((rx + 10) / 32),
+                tileY   = math.floor((ry + 10) / 32),
+                raw     = o,
+            }
+        end
+    end
+
+    -- 1. Coba iterasi standar pairs
+    pcall(function()
+        for _, o in pairs(container) do
+            parseObj(o)
+        end
+    end)
+
+    -- 2. Jika pairs kosong / userdata array tanpa metamethod __pairs
+    if #results == 0 then
+        local len = 0
+        pcall(function() len = #container end)
+        if not len or len <= 0 then
+            pcall(function() len = container:size() end)
+        end
+        if not len or len <= 0 then
+            pcall(function() len = container.count or container.length end)
+        end
+        local maxN = (len and tonumber(len) and tonumber(len) > 0) and tonumber(len) or 1000
+        local consecutiveNil = 0
+        for i = 0, maxN do
+            local itemOk, o = pcall(function() return container[i] end)
+            if itemOk and o then
+                parseObj(o)
+                consecutiveNil = 0
+            else
+                consecutiveNil = consecutiveNil + 1
+                if consecutiveNil >= 30 and i > 5 then break end
+            end
+        end
+    end
+
+    return results
+end
+_G.getUnifiedWorldObjects = getUnifiedWorldObjects
+
+local function isMatchingSeedID(floatingItemID, targetSeedID)
+    floatingItemID = tonumber(floatingItemID) or 0
+    targetSeedID = tonumber(targetSeedID) or 0
+    if floatingItemID <= 0 or targetSeedID <= 0 then return false end
+
+    -- ATURAN UTAMA: Skrip Auto Plant HANYA mengambil SEED (ID Ganjil)!
+    -- Jika objek di lantai bernilai genap (Block/Tree/Item lain), TOLAK MUTLAK!
+    if floatingItemID % 2 == 0 then
+        return false
+    end
+
+    -- Pastikan target juga dinormalisasi ke ID SEED (Ganjil)
+    local targetSeed = ensureSeedID(targetSeedID)
+    if targetSeed <= 0 or targetSeed % 2 == 0 then
+        return false
+    end
+
+    -- 1. Cocok persis ID Seed (Ganjil == Ganjil)
+    if floatingItemID == targetSeed then
+        return true
+    end
+
+    -- 2. Validasi via kamus database jika ada alias seed yang sama
+    if BOREN_ITEM_DB and BOREN_ITEM_DB.loaded then
+        local sFloat, _ = BOREN_ITEM_DB:resolveSeedID(floatingItemID)
+        local sTarget, _ = BOREN_ITEM_DB:resolveSeedID(targetSeed)
+        if sFloat > 0 and sTarget > 0 and sFloat % 2 == 1 and sFloat == sTarget then
+            return true
+        end
+    end
+
+    return false
+end
+_G.isMatchingSeedID = isMatchingSeedID
+
 local function collectFloatingSeedsInStorage(targetSeedID, targetAmount)
-    local getObjsFn = getObjects or getObjectList
-    if not getObjsFn then return 0 end
+    targetSeedID = ensureSeedID(targetSeedID)
+    if targetSeedID <= 0 or targetSeedID % 2 == 0 then return 0 end
 
-    targetSeedID = math.floor(tonumber(targetSeedID) or 0)
-    if targetSeedID <= 0 then return 0 end
-
+    -- Hanya hitung BENIH (seed) murni di tas, jangan pernah hitung block!
     local curBP = getInvCount(targetSeedID)
     local needed = math.max(0, targetAmount - curBP)
     if needed <= 0 then return 0 end
 
+    local allObjs = getUnifiedWorldObjects()
+    if #allObjs == 0 then
+        addLog(string.format("[Storage] Tidak ada objek floating di world saat ini (#objs = 0)."))
+        return 0
+    end
+
     local collected = 0
-    local ok, objs = pcall(getObjsFn)
-    if not ok or type(objs) ~= "table" then return 0 end
+    local matchedCount = 0
 
-    for _, obj in pairs(objs) do
+    for _, obj in ipairs(allObjs) do
         if not STATE.running then break end
-        local objItemID = tonumber(obj and (obj.itemid or obj.itemId or obj.item_id or 0)) or 0
-        if obj and obj.id and objItemID == targetSeedID then
-            local rawX = (obj.pos and obj.pos.x) or obj.posX or obj.x or 0
-            local rawY = (obj.pos and obj.pos.y) or obj.posY or obj.y or 0
-            local ox = math.floor((rawX + 10) / 32)
-            local oy = math.floor((rawY + 10) / 32)
+        local fID = tonumber(obj.itemid) or 0
+        -- Filter ganda: fID wajib ganjil (seed) dan cocok dengan targetSeedID
+        if fID % 2 == 1 and isMatchingSeedID(fID, targetSeedID) then
+            matchedCount = matchedCount + 1
+            local ox = obj.tileX
+            local oy = obj.tileY
 
-            addLog(string.format("[Storage] Menghampiri seed ID %d di tile (%d, %d)...", targetSeedID, ox, oy))
+            addLog(string.format("[Storage] Menemukan floating seed #%d (%s, UID: %d, Jml: %d) di tile (%d, %d). Menghampiri...",
+                fID, resolveSeedName(fID), obj.id, obj.amount, ox, oy))
             moveSafeTo(ox, oy)
             safeSleep(100)
 
-            -- Ambil objek via packet 11
+            -- Ambil objek via collectObject dan packet 11 (Collect Object)
+            if collectObject then
+                pcall(collectObject, obj.id)
+            elseif CollectObject then
+                pcall(CollectObject, obj.id)
+            end
             if sendPacketRaw then
                 pcall(sendPacketRaw, false, {
                     type  = 11,
                     value = obj.id,
-                    x     = rawX,
-                    y     = rawY,
+                    x     = obj.x,
+                    y     = obj.y,
                 })
             end
-            safeSleep(150)
-            collected = collected + (tonumber(obj.amount) or 1)
+            safeSleep(180)
+            collected = collected + obj.amount
             syncInventoryCache()
-            if getInvCount(targetSeedID) >= targetAmount then break end
+
+            local nowBP = getInvCount(targetSeedID)
+            if nowBP >= targetAmount then
+                addLog(string.format("[Storage] Target seed tercapai di tas: %d/%d", nowBP, targetAmount))
+                break
+            end
         end
     end
+
+    if matchedCount == 0 then
+        addLog(string.format("[Storage] Tidak menemukan seed ID #%d (%s) di antara %d objek floating.",
+            targetSeedID, resolveSeedName(targetSeedID), #allObjs))
+    end
+
     return collected
 end
 
 local function restockFromStorage()
+    local s1_seed = ensureSeedID(CFG.seed_1_id)
+    local s2_seed = CFG.splice_mode and ensureSeedID(CFG.seed_2_id) or 0
+    -- Coba ambil floating seed target di world saat ini terlebih dahulu sebelum jeda
+    local c1_curr = collectFloatingSeedsInStorage(s1_seed, CFG.target_seed_bp or 150)
+    local c2_curr = 0
+    if CFG.splice_mode and s2_seed > 0 then
+        c2_curr = collectFloatingSeedsInStorage(s2_seed, CFG.target_seed_bp or 150)
+    end
+    syncInventoryCache()
+    local bp1_now = getInvCount(s1_seed)
+    local bp2_now = CFG.splice_mode and getInvCount(s2_seed) or 999
+    if bp1_now > 0 and (not CFG.splice_mode or bp2_now > 0) then
+        addLog(string.format("[Ambil Seed] Berhasil mengambil floating seed di world saat ini (S1:%d, BP:%d). Lanjut tanam!", c1_curr, bp1_now))
+        return true
+    end
+
     if #CFG.storage_world_list == 0 then
         setStatus("Seed di Tas Habis", "Seed di tas telah habis & tidak ada World Storage!")
         addLog("[Peringatan] Seed di tas habis dan tidak ada daftar world storage. Bot dijeda.")
@@ -2194,9 +2780,8 @@ local function restockFromStorage()
             safeSleep(800)
             -- Tunggu hingga objek world termuat di memori
             for _ = 1, 8 do
-                local getObjsFn = getObjects or getObjectList
-                local objs = getObjsFn and getObjsFn()
-                if objs and #objs > 0 then break end
+                local objs = getUnifiedWorldObjects()
+                if #objs > 0 then break end
                 safeSleep(150)
             end
             syncInventoryCache()
@@ -2206,16 +2791,16 @@ local function restockFromStorage()
             end
 
             -- Ambil Seed 1
-            local c1 = collectFloatingSeedsInStorage(CFG.seed_1_id, CFG.target_seed_bp)
+            local c1 = collectFloatingSeedsInStorage(s1_seed, CFG.target_seed_bp)
             -- Jika Splice, ambil juga Seed 2
             local c2 = 0
-            if CFG.splice_mode then
-                c2 = collectFloatingSeedsInStorage(CFG.seed_2_id, CFG.target_seed_bp)
+            if CFG.splice_mode and s2_seed > 0 then
+                c2 = collectFloatingSeedsInStorage(s2_seed, CFG.target_seed_bp)
             end
 
             -- Tunggu toleransi sinkronisasi paket inventori dari server
-            local bp1 = getInvCount(CFG.seed_1_id)
-            local bp2 = CFG.splice_mode and getInvCount(CFG.seed_2_id) or 999
+            local bp1 = getInvCount(s1_seed)
+            local bp2 = CFG.splice_mode and getInvCount(s2_seed) or 999
             local hasSeedNow = (not CFG.splice_mode and (bp1 > 0 or c1 > 0))
                             or (CFG.splice_mode and (bp1 > 0 or c1 > 0) and (bp2 > 0 or c2 > 0))
 
@@ -2223,8 +2808,8 @@ local function restockFromStorage()
                 for _ = 1, 5 do
                     safeSleep(200)
                     syncInventoryCache()
-                    bp1 = getInvCount(CFG.seed_1_id)
-                    bp2 = CFG.splice_mode and getInvCount(CFG.seed_2_id) or 999
+                    bp1 = getInvCount(s1_seed)
+                    bp2 = CFG.splice_mode and getInvCount(s2_seed) or 999
                     if (not CFG.splice_mode and bp1 > 0) or (CFG.splice_mode and bp1 > 0 and bp2 > 0) then
                         hasSeedNow = true
                         break
@@ -2233,8 +2818,8 @@ local function restockFromStorage()
             else
                 safeSleep(300)
                 syncInventoryCache()
-                bp1 = getInvCount(CFG.seed_1_id)
-                if CFG.splice_mode then bp2 = getInvCount(CFG.seed_2_id) end
+                bp1 = getInvCount(s1_seed)
+                if CFG.splice_mode then bp2 = getInvCount(s2_seed) end
             end
 
             local canPlantNow = (not CFG.splice_mode and bp1 > 0)
@@ -2974,13 +3559,13 @@ local function autoPlantMainLoop()
     ensureHooksInstalled()
     applyCheatToggles()
 
-    if STATE.buf_seed_1_id and STATE.buf_seed_1_id > 0 then
-        CFG.seed_1_id = ensureSeedID(STATE.buf_seed_1_id)
+    if CFG.seed_1_id and CFG.seed_1_id > 0 then
+        CFG.seed_1_id = ensureSeedID(CFG.seed_1_id)
         CFG.seed_1_name = resolveSeedName(CFG.seed_1_id)
         STATE.buf_seed_1_id = CFG.seed_1_id
     end
-    if CFG.splice_mode and STATE.buf_seed_2_id and STATE.buf_seed_2_id > 0 then
-        CFG.seed_2_id = ensureSeedID(STATE.buf_seed_2_id)
+    if CFG.splice_mode and CFG.seed_2_id and CFG.seed_2_id > 0 then
+        CFG.seed_2_id = ensureSeedID(CFG.seed_2_id)
         CFG.seed_2_name = resolveSeedName(CFG.seed_2_id)
         STATE.buf_seed_2_id = CFG.seed_2_id
     end
@@ -2989,14 +3574,14 @@ local function autoPlantMainLoop()
         if sendNotification then pcall(sendNotification, "Peringatan: Seed 1 & 2 tidak boleh sama saat Splice!") end
     end
     persistConfig()
-    updateSeedStatusDisplay()
-    updatePowerStatusList()
+    if updateSeedStatusDisplay then pcall(updateSeedStatusDisplay) end
+    if updatePowerStatusList then pcall(updatePowerStatusList) end
 
     if #CFG.world_list == 0 then
         local curW = getCurrentWorldSafe()
         if curW ~= "" and curW ~= "EXIT" then
             addLog("[Info] List world kosong, otomatis menggunakan world saat ini: " .. curW)
-            table.insert(CFG.world_list, { name = curW, door = "", done = false, status = "ANTRE" })
+            table.insert(CFG.world_list, { name = curW, door = "", done = false, status = "ANTRI" })
             updateWorldDisplayList()
         else
             setStatus("List World Kosong", "Silakan tambahkan world farm terlebih dahulu di menu!")
@@ -3005,6 +3590,25 @@ local function autoPlantMainLoop()
             if editToggle then pcall(editToggle, "ap_run_power", false) end
             return
         end
+    end
+
+    -- Cek jika seluruh antrean world sudah berstatus DONE, auto-reset ke Siap agar bot bisa berjalan
+    local anyPendingWorld = false
+    for _, w in ipairs(CFG.world_list) do
+        if not w.done then
+            anyPendingWorld = true
+            break
+        end
+    end
+    if not anyPendingWorld and #CFG.world_list > 0 then
+        for _, w in ipairs(CFG.world_list) do
+            w.done = false
+            w.status = "ANTRI"
+        end
+        STATE.active_world_idx = 1
+        persistConfig()
+        updateWorldDisplayList()
+        addLog("[Info] Seluruh world di antrean di-reset ke status Siap untuk penanaman baru.")
     end
 
     if STATE.active_world_idx > #CFG.world_list then
@@ -3059,6 +3663,14 @@ local function autoPlantMainLoop()
                         dropLeftoverSeedsToStorage(s1, s2)
                     end
                 elseif initialHoles > 0 then
+                    -- Cek stok awal: Coba ambil floating seed lokal jika tas kosong
+                    if not hasEnoughSeedInBackpack() then
+                        collectFloatingSeedsInStorage(CFG.seed_1_id, CFG.target_seed_bp or 150)
+                        if CFG.splice_mode then
+                            collectFloatingSeedsInStorage(CFG.seed_2_id, CFG.target_seed_bp or 150)
+                        end
+                    end
+
                     -- Cek stok awal HANYA jika world masih membutuhkan penanaman
                     if not hasEnoughSeedInBackpack() then
                         local okR = restockFromStorage()
@@ -3212,10 +3824,18 @@ local function autoPlantMainLoop()
 end
 
 local function startBot()
-    if STATE.running then return end
+    STATE.running = false
+    STATE.paused  = false
     STATE.blocked_tiles = {}
     STATE.plant_fail_count = {}
     pcall(scanForeignLocksInWorld)
+    pcall(applyCheatToggles)
+    if editToggle then
+        pcall(editToggle, "Auto Collect", true)
+        pcall(editToggle, "AutoCollect", true)
+        pcall(editToggle, "Anti Collect", false)
+        pcall(editToggle, "Anti-Collect", false)
+    end
 
     local function safeMainLoop()
         local ok, err = xpcall(autoPlantMainLoop, function(e)
@@ -3224,12 +3844,15 @@ local function startBot()
         if not ok then
             addLog("`4[Runtime Crash] `w" .. tostring(err))
             STATE.running = false
+            STATE.paused  = false
             if editToggle then pcall(editToggle, "ap_run_power", false) end
         end
     end
 
     if runCoroutine then
         pcall(runCoroutine, safeMainLoop)
+    elseif runThread then
+        pcall(runThread, safeMainLoop)
     else
         local co = coroutine.create(safeMainLoop)
         coroutine.resume(co)
@@ -3254,17 +3877,28 @@ local function stopBot()
 end
 
 -- ============================================================================
+local UI_STATE = _G.UI_STATE or { touch_shield = false }
+_G.UI_STATE = UI_STATE
+_G.__BOREN_APEX_UI_STATE = UI_STATE
+
 -- 16. DIALOG MANAGEMENT (UNIFIED MANAGER: COPY, QUICK PASTE, EDIT & HAPUS)
 -- ============================================================================
-local function safeSendRawDialog(dText)
+local function showClientDialog(dText)
     if not dText or dText == "" then return false end
     if growtopia and type(growtopia.sendDialog) == "function" then
         local ok = pcall(growtopia.sendDialog, dText)
         if ok then return true end
     end
     if sendVariant then
-        local ok = pcall(sendVariant, { v1 = "OnDialogRequest", v2 = dText })
-        if ok then return true end
+        -- Standar resmi Growlauncher: v1 = "OnDialogRequest", v2 = dText
+        local ok1 = pcall(sendVariant, { v1 = "OnDialogRequest", v2 = dText })
+        if ok1 then return true end
+        local okNum = pcall(sendVariant, { [1] = "OnDialogRequest", [2] = dText })
+        if okNum then return true end
+    end
+    if sendVariantList then
+        local okList = pcall(sendVariantList, { [1] = "OnDialogRequest", [2] = dText })
+        if okList then return true end
     end
     if sendDialog then
         pcall(sendDialog, dText)
@@ -3272,193 +3906,634 @@ local function safeSendRawDialog(dText)
     end
     return false
 end
+_G.showClientDialog = showClientDialog
+local safeSendRawDialog = showClientDialog
+_G.safeSendRawDialog = showClientDialog
 
-openWorldListManagerDialog = function(fmt)
-    fmt = fmt or "colon"
+-- ============================================================================
+-- 19. DIALOG BUILDERS & UNIFIED DIALOG MANAGEMENT
+-- PURE IN-GAME DIALOG (IMAGE 3 ACCENTS: WHITE FONT, NEON BADGES, NO AMBIGUITY)
+-- ============================================================================
 
-    local copyLines = {}
-    for _, e in ipairs(CFG.world_list) do
-        local door = e.door or ""
-        if fmt == "colon" then
-            table.insert(copyLines, (door ~= "") and (e.name .. ":" .. door) or e.name)
-        elseif fmt == "pipe" then
-            table.insert(copyLines, (door ~= "") and (e.name .. "|" .. door) or e.name)
-        else
-            table.insert(copyLines, e.name)
-        end
-    end
-    local rawCopy = table.concat(copyLines, "\n")
-    local rawBoxText = table.concat(copyLines, ", ")
-    if ImGui and ImGui.SetClipboardText and rawCopy ~= "" then
-        pcall(ImGui.SetClipboardText, rawCopy)
-    end
+-- Forward bindings to ensure all functions are in global and local scope
+_G.showPlantMainDialog = function() if showPlantMainDialog then showPlantMainDialog() end end
+_G.showPlantQueueDialog = function() if showPlantQueueDialog then showPlantQueueDialog() end end
+_G.showPlantQueueBatchDialog = function() if showPlantQueueBatchDialog then showPlantQueueBatchDialog() end end
+_G.showPlantStorageDialog = function() if showPlantStorageDialog then showPlantStorageDialog() end end
+_G.showPlantSeedsDialog = function() if showPlantSeedsDialog then showPlantSeedsDialog() end end
+_G.showPlantSettingsDialog = function() if showPlantSettingsDialog then showPlantSettingsDialog() end end
+_G.showPlantPacingDialog = function() if showPlantPacingDialog then showPlantPacingDialog() end end
+_G.showPlantLogsDialog = function() if showPlantLogsDialog then showPlantLogsDialog() end end
+_G.showPlantSetSeed1Dialog = function() if showPlantSetSeed1Dialog then showPlantSetSeed1Dialog() end end
+_G.showPlantSetSeed2Dialog = function() if showPlantSetSeed2Dialog then showPlantSetSeed2Dialog() end end
+_G.showPlantAddCurrentWorldDialog = function(cw) if showPlantAddCurrentWorldDialog then showPlantAddCurrentWorldDialog(cw) end end
 
-    local dLines = {
+-- 1. QUEUE MANAGER DIALOG (MODULAR, COMPACT, EXACT MATCH TO IMAGE 2)
+showPlantQueueDialog = function()
+    local totalWorlds = #CFG.world_list
+    local isRun = (STATE.running == true)
+    local curW = getCurrentWorldSafe()
+    if curW == "" then curW = "EXIT" end
+    local s1ID = tonumber(CFG.seed_1_id) or 17
+    local s1Count = getInvCount(s1ID)
+    local stBadge = isRun and "`2(Running)" or "`4(Stopped)"
+
+    local lines = {
         "set_default_color|`o",
         "add_quick_exit|",
-        string.format("add_label_with_icon|big|`wKelola, Salin & Tempel World (%d)``|left|2|", #CFG.world_list),
-        "add_textbox|`oDi sini Anda bisa salin antrean, tempel banyak world baru, dan edit/hapus world.|left|",
+        "add_label_with_icon|big|`wSetting World Farm``|left|2|",
         "add_spacer|small|",
-
-        -- Bagian 1: Salin Semua World
-        "add_textbox|`2[1. Salin Semua World Farm ke Clipboard]|left|",
-        string.format("add_text_input|boren_wcopy_box|Salin Antrean|%s|9999|", rawBoxText),
-        "add_button|boren_btn_wfmt_colon|Format Titik Dua (:)|noflags|0|0|",
-        "add_button|boren_btn_wfmt_pipe|Format Garis (|)|noflags|0|0|",
-        "add_button|boren_btn_wfmt_name|Hanya Nama World|noflags|0|0|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wCurrent World: `b%s `p- `wBot Status: %s|left|", curW, stBadge),
+        string.format("add_textbox|`wTotal Queue: `2(%d World) `p- `wSeed in Bag: `2(%d seed)|left|", totalWorlds, s1Count),
+        "add_textbox|`p------------------------------------------------------------|left|",
         "add_spacer|small|",
-
-        -- Bagian 2: Tempel Banyak / Tambah World
-        "add_textbox|`2[2. Tempel / Tambah World ke Antrean]|left|",
-        "add_textbox|`eTempel 1 atau banyak world (Format: WORLD:ID / WORLD|ID / WORLD). Bebas koma, spasi, enter.|left|",
-        "add_text_input|boren_wpaste_raw|Tempel World di sini:||9999|",
-        "add_checkbox|boren_wpaste_replace|Ganti semua antrean (Replace)|0|",
-        "add_button|boren_submit_wpaste|`2+ Tempel / Tambah ke Antrean|noflags|0|0|",
+        "add_button|btn_menu_add_world|`wAdd World|noflags|0|0|",
+        string.format("add_button|btn_menu_list_world|`wList World Farm `2(%d World)|noflags|0|0|", totalWorlds),
+        "add_button|btn_queue_reset_all|`wReset Status World `4(Reset)|noflags|0|0|",
+        "add_button|btn_queue_save_file|`wSave Farm to TXT|noflags|0|0|",
         "add_spacer|small|",
+        "add_button|btn_back_main|`wBack|noflags|0|0|",
+        "end_dialog|plant_queue|Close||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+openWorldListManagerDialog = showPlantQueueDialog
 
-        -- Bagian 3: Daftar World & Aksi Edit/Hapus
-        string.format("add_textbox|`2[3. Daftar Antrean Saat Ini (%d World)]|left|", #CFG.world_list),
-        "add_button|boren_btn_wreset_all|`2🔄 Reset Semua Status World (Tanam Ulang)|noflags|0|0|",
+showPlantAddWorldDialog = function()
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wAdd World Farm``|left|2|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_textbox|`wEnter farm world name to plant: `2(Queue)|left|",
+        "add_textbox|`p(Format: WORLD_NAME or WORLD_NAME:DOOR_ID)|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_text_input|in_new_world|World Name| |32|",
+        "add_spacer|small|",
+        "add_button|btn_add_world_entry|`wSave World `2(Add)|noflags|0|0|",
+        "add_button|btn_back_queue|`wBack|noflags|0|0|",
+        "end_dialog|plant_add_w|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantQueueBatchDialog = function()
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wBatch Add Worlds``|left|2|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_textbox|`wEnter farm worlds separated by space or comma: `2(Batch)|left|",
+        "add_textbox|`p(Example: FARM1 FARM2:DOOR1 FARM3 FARM4)|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_text_input|in_batch_worlds|World List| |80|",
+        "add_spacer|small|",
+        "add_button|btn_add_batch_worlds|`wAdd All Worlds `2(Batch)|noflags|0|0|",
+        "add_button|btn_back_queue|`wBack|noflags|0|0|",
+        "end_dialog|plant_batch_w|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantQueueListDialog = function()
+    local totalWorlds = #CFG.world_list
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wList World Farm``|left|2|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wTotal Registered: `2(%d World)|left|", totalWorlds),
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|"
+    }
+    if totalWorlds == 0 then
+        lines[#lines + 1] = "add_textbox|`4(Queue is empty) `wPlease add a world.|left|"
+    else
+        for idx, w in ipairs(CFG.world_list) do
+            local dStr = (w.door and w.door ~= "") and (":" .. w.door) or ""
+            local isAct = (idx == STATE.active_world_idx and STATE.running)
+            local tag = isAct and "`2(Planting)" or (w.done and "`4(Done)" or "`2(Ready)")
+            lines[#lines + 1] = string.format("add_textbox|`p- `w#%d. `b%s%s %s|left|", idx, w.name, dStr, tag)
+            lines[#lines + 1] = string.format("add_button|queue_del_%d|`4Delete World (#%d)|noflags|0|0|", idx, idx)
+        end
+    end
+    lines[#lines + 1] = "add_spacer|small|"
+    lines[#lines + 1] = "add_textbox|`p------------------------------------------------------------|left|"
+    if totalWorlds > 0 then
+        lines[#lines + 1] = "add_button|btn_queue_clear_all|`wClear All Worlds `4(Clear)|noflags|0|0|"
+    end
+    lines[#lines + 1] = "add_button|btn_back_queue|`wBack|noflags|0|0|"
+    lines[#lines + 1] = "end_dialog|plant_queue_list|Close||"
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantQueueFileDialog = function()
+    local totalWorlds = #CFG.world_list
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wFarm World File (.txt)``|left|2|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wTotal Queue: `2(%d World)|left|", totalWorlds),
+        "add_textbox|`wSelect farm world queue file action:|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_button|btn_queue_save_file|`wSave Farm to TXT `2(Save)|noflags|0|0|",
+        "add_button|btn_queue_load_file|`wLoad Farm from TXT `2(Load)|noflags|0|0|",
+        "add_spacer|small|",
+        "add_button|btn_back_queue|`wBack|noflags|0|0|",
+        "end_dialog|plant_queue_file|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 2. STORAGE MANAGER DIALOG (MODULAR, COMPACT, EXACT MATCH TO IMAGE 2)
+showPlantStorageDialog = function()
+    local totalStorages = #CFG.storage_world_list
+    local isRun = (STATE.running == true)
+    local curW = getCurrentWorldSafe()
+    if curW == "" then curW = "EXIT" end
+    local s1ID = tonumber(CFG.seed_1_id) or 17
+    local s1Count = getInvCount(s1ID)
+    local minBp = tonumber(CFG.min_seed_bp) or 20
+    local tarBp = tonumber(CFG.target_seed_bp) or 190
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wSetting Save World``|left|3802|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wRegistered Vault: `2(%d Storage) `p- `wRestock when bag < `4(%d seed)|left|", totalStorages, minBp),
+        string.format("add_textbox|`wBag Target: `2(%d seed) `p- `wCurrent Bag: `2(%d seed)|left|", tarBp, s1Count),
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_button|btn_menu_add_storage|`wAdd Storage|noflags|0|0|",
+        string.format("add_button|btn_menu_thresh_storage|`wSet Seed Threshold `2(%d / %d)|noflags|0|0|", minBp, tarBp),
+        string.format("add_button|btn_menu_list_storage|`wList Save World `2(%d Storage)|noflags|0|0|", totalStorages),
+        "add_button|btn_menu_file_storage|`wSave Storage to TXT|noflags|0|0|",
+        "add_spacer|small|",
+        "add_button|btn_back_main|`wBack|noflags|0|0|",
+        "end_dialog|plant_storage|Close||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+openStorageListManagerDialog = showPlantStorageDialog
+
+showPlantAddStorageDialog = function()
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wAdd Seed Vault``|left|3802|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_textbox|`wEnter storage world name to withdraw seeds: `2(Vault)|left|",
+        "add_textbox|`p(Format: WORLD_NAME or WORLD_NAME:DOOR_ID)|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_text_input|in_new_stor_world|Storage World Name| |32|",
+        "add_spacer|small|",
+        "add_button|btn_add_stor_entry|`wSave Seed Vault `2(Add)|noflags|0|0|",
+        "add_button|btn_back_storage|`wBack|noflags|0|0|",
+        "end_dialog|plant_add_stor|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantStorageThreshDialog = function()
+    local minBp = tonumber(CFG.min_seed_bp) or 20
+    local tarBp = tonumber(CFG.target_seed_bp) or 190
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wSeed Restock Threshold``|left|3802|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_textbox|`wConfigure automatic seed restock thresholds:|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        string.format("add_text_input|in_min_bp|Restock when bag <|%d|5|", minBp),
+        string.format("add_text_input|in_tar_bp|Refill bag target|%d|5|", tarBp),
+        "add_spacer|small|",
+        "add_button|btn_save_stor_thresh|`wSave Threshold `2(Save)|noflags|0|0|",
+        "add_button|btn_back_storage|`wBack|noflags|0|0|",
+        "end_dialog|plant_thresh_stor|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantStorageListDialog = function()
+    local totalStorages = #CFG.storage_world_list
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wList Save World``|left|3802|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wTotal Registered: `2(%d Storage)|left|", totalStorages),
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|"
+    }
+    if totalStorages == 0 then
+        lines[#lines + 1] = "add_textbox|`4(Storage is empty) `wPlease add a seed vault.|left|"
+    else
+        for idx, s in ipairs(CFG.storage_world_list) do
+            local dStr = (s.door and s.door ~= "") and (":" .. s.door) or ""
+            local isAct = (idx == STATE.active_storage_idx)
+            local tag = isAct and "`2(Active Vault)" or "`2(Seed Vault)"
+            lines[#lines + 1] = string.format("add_textbox|`p- `w#%d. `b%s%s %s|left|", idx, s.name, dStr, tag)
+            lines[#lines + 1] = string.format("add_button|stor_del_%d|`4Delete Storage (#%d)|noflags|0|0|", idx, idx)
+        end
+    end
+    lines[#lines + 1] = "add_spacer|small|"
+    lines[#lines + 1] = "add_textbox|`p------------------------------------------------------------|left|"
+    if totalStorages > 0 then
+        lines[#lines + 1] = "add_button|btn_stor_clear_all|`wClear All Storages `4(Clear)|noflags|0|0|"
+    end
+    lines[#lines + 1] = "add_button|btn_back_storage|`wBack|noflags|0|0|"
+    lines[#lines + 1] = "end_dialog|plant_stor_list|Close||"
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantStorageFileDialog = function()
+    local totalStorages = #CFG.storage_world_list
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wStorage World File (.txt)``|left|3802|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wTotal Registered Storage: `2(%d Storage)|left|", totalStorages),
+        "add_textbox|`wSelect storage file action:|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_button|btn_stor_save_file|`wSave Storage to TXT `2(Save)|noflags|0|0|",
+        "add_button|btn_stor_load_file|`wLoad Storage from TXT `2(Load)|noflags|0|0|",
+        "add_spacer|small|",
+        "add_button|btn_back_storage|`wBack|noflags|0|0|",
+        "end_dialog|plant_storage_file|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+openStorageListManagerDialog = showPlantStorageDialog
+
+-- 3. SEARCH ITEM DATABASE SUB-DIALOG
+showPlantItemSearchDialog = function(query, results)
+    query = query or ""
+    results = results or {}
+
+    -- Ensure item DB is loaded
+    if not BOREN_ITEM_DB.loaded then
+        pcall(function() BOREN_ITEM_DB:load() end)
+    end
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wSearch Item Database``|left|4585|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|"
+    }
+
+    if #results > 0 then
+        lines[#lines + 1] = string.format("add_textbox|`wQuery: `b\"%s\" `p- `wFound: `2(%d Items)|left|", query, #results)
+        lines[#lines + 1] = "add_textbox|`p------------------------------------------------------------|left|"
+        lines[#lines + 1] = "add_spacer|small|"
+        -- Limit to top 3 results to prevent vertical clipping in Growtopia client
+        local limit = math.min(#results, 3)
+        for i = 1, limit do
+            local it = results[i]
+            local seedID, seedName = BOREN_ITEM_DB:resolveSeedID(it.id)
+            if seedID <= 0 then seedID = (it.id % 2 == 0) and (it.id + 1) or it.id end
+            local sName = (seedName ~= "") and seedName or BOREN_ITEM_DB:resolveName(seedID)
+            lines[#lines + 1] = string.format("add_textbox|`p- `w#%d `b%s `p(#%d) `w-> Seed `2(#%d %s)|left|", i, it.name, it.id, seedID, sName)
+            lines[#lines + 1] = string.format("add_button|use_s1_%d|`wSet as Seed 1 `2(#%d)|noflags|0|0|", seedID, seedID)
+            lines[#lines + 1] = string.format("add_button|use_s2_%d|`wSet as Seed 2 Splice `2(#%d)|noflags|0|0|", seedID, seedID)
+        end
+        lines[#lines + 1] = "add_spacer|small|"
+        lines[#lines + 1] = "add_textbox|`p------------------------------------------------------------|left|"
+        lines[#lines + 1] = string.format("add_text_input|in_search_q|New Search Query|%s|32|", (query ~= "") and query or " ")
+        lines[#lines + 1] = "add_spacer|small|"
+        lines[#lines + 1] = "add_button|btn_do_search|`wSearch Again `2(Find)|noflags|0|0|"
+    elseif query ~= "" then
+        lines[#lines + 1] = string.format("add_textbox|`4(No Item Found) `wNo results found for '%s'.|left|", query)
+        lines[#lines + 1] = "add_textbox|`p------------------------------------------------------------|left|"
+        lines[#lines + 1] = "add_spacer|small|"
+        lines[#lines + 1] = string.format("add_text_input|in_search_q|Search Query|%s|32|", query)
+        lines[#lines + 1] = "add_spacer|small|"
+        lines[#lines + 1] = "add_button|btn_do_search|`wSearch Item Database `2(Find)|noflags|0|0|"
+    else
+        lines[#lines + 1] = "add_textbox|`wTotal Database: `2(16,000+ Items) `p- `wEngine: `2(Online)|left|"
+        lines[#lines + 1] = "add_textbox|`wSearch seed or block by item name or ID:|left|"
+        lines[#lines + 1] = "add_textbox|`p(Example: dirt, pepper, chand, 5640, laser)|left|"
+        lines[#lines + 1] = "add_textbox|`p------------------------------------------------------------|left|"
+        lines[#lines + 1] = "add_spacer|small|"
+        lines[#lines + 1] = "add_text_input|in_search_q|Item Name or ID| |32|"
+        lines[#lines + 1] = "add_spacer|small|"
+        lines[#lines + 1] = "add_button|btn_do_search|`wSearch Item Database `2(Find)|noflags|0|0|"
+    end
+
+    lines[#lines + 1] = "add_button|btn_back_seeds|`wBack|noflags|0|0|"
+    lines[#lines + 1] = "end_dialog|plant_search_db|Close||"
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 4. ADD CURRENT WORLD SUB-DIALOG
+showPlantAddCurrentWorldDialog = function(currentWorld)
+    currentWorld = tostring(currentWorld or getCurrentWorldSafe() or ""):upper()
+    if currentWorld == "" or currentWorld == "EXIT" then
+        currentWorld = "MYWORLD"
+    end
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wAdd Current World``|left|2|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wDetected World: `b%s `p- `wStatus: `2(Ready)|left|", currentWorld),
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        string.format("add_text_input|in_cur_world|World Name|%s|32|", currentWorld),
+        "add_text_input|in_cur_door|Door ID (Optional)| |20|",
+        "add_spacer|small|",
+        "add_button|btn_submit_cur_world|`wAdd World to Queue `2(Add)|noflags|0|0|",
+        "add_button|btn_back_main|`wBack|noflags|0|0|",
+        "end_dialog|plant_add_curr|Cancel||"
+    }
+    return showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 5. MAIN DASHBOARD DIALOG (/plant)
+showPlantMainDialog = function()
+    _G.showPlantMainDialog = showPlantMainDialog
+    local isRun = (STATE.running == true)
+    local curW = getCurrentWorldSafe()
+    if curW == "" then curW = "EXIT" end
+
+    -- Load Database item jika belum
+    if not BOREN_ITEM_DB.loaded then
+        pcall(function() BOREN_ITEM_DB:load() end)
+    end
+
+    CFG.seed_1_id = ensureSeedID(CFG.seed_1_id)
+    if CFG.seed_2_id and tonumber(CFG.seed_2_id) and tonumber(CFG.seed_2_id) > 0 then
+        CFG.seed_2_id = ensureSeedID(CFG.seed_2_id)
+    end
+    local s1ID = tonumber(CFG.seed_1_id) or 17
+    local s2ID = tonumber(CFG.seed_2_id) or 0
+    local s1Name = getItemNameSafe(s1ID)
+    if s1Name == "" or s1Name:find("Unknown") then s1Name = resolveSeedName(s1ID) end
+    local s2Name = (s2ID > 0) and getItemNameSafe(s2ID) or "NONAKTIF"
+    if s2ID > 0 and (s2Name == "" or s2Name:find("Unknown")) then s2Name = resolveSeedName(s2ID) end
+    local s1Count = getInvCount(s1ID)
+
+    local headerIcon = (s1ID > 1 and s1ID % 2 == 1) and (s1ID - 1) or s1ID
+    if headerIcon <= 0 then headerIcon = 4584 end
+
+    local spliceTag = CFG.splice_mode and string.format(" `2(+ Splice #%d)", s2ID) or ""
+    local stBadge = isRun and "`2(Running)" or "`4(Stopped)"
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        string.format("add_label_with_icon|big|`wBoren Auto Plant Pro `2(v2.3)``|left|%d|", headerIcon),
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wStatus: %s `p- `wWorld: `b%s `p- `wBag: `2(%d seed)|left|", stBadge, curW, s1Count),
+        string.format("add_textbox|`wActive Seed: `b#%d `2(%s)%s `p- `wTrees: `2(%d)|left|", s1ID, s1Name, spliceTag, STATE.trees_planted or 0),
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+    }
+
+    -- Tombol Utama Kontrol Bot
+    if not isRun then
+        lines[#lines + 1] = "add_button|btn_start_bot|`wStart Bot Auto Plant `2(Ready)|noflags|0|0|"
+    else
+        lines[#lines + 1] = "add_button|btn_stop_bot|`wStop Bot Auto Plant `4(Active)|noflags|0|0|"
+    end
+    lines[#lines + 1] = string.format("add_button|btn_sync_curr|`wAdd Current World `2(%s)|noflags|0|0|", curW)
+    lines[#lines + 1] = "add_spacer|small|"
+
+    -- Tombol Menu Fitur
+    lines[#lines + 1] = string.format("add_button|btn_menu_queue|`wSetting World Farm `2(%d World)|noflags|0|0|", #CFG.world_list)
+    lines[#lines + 1] = string.format("add_button|btn_menu_storage|`wSetting Save World `2(%d Storage)|noflags|0|0|", #CFG.storage_world_list)
+    lines[#lines + 1] = string.format("add_button|btn_menu_seeds|`wSet Plant Seed `2(#%d)|noflags|0|0|", s1ID)
+    lines[#lines + 1] = "add_button|btn_menu_settings|`wApply Mod (Fly & Shield)|noflags|0|0|"
+    lines[#lines + 1] = "add_button|btn_menu_logs|`wLog Activity Bot|noflags|0|0|"
+    lines[#lines + 1] = "add_spacer|small|"
+    lines[#lines + 1] = "add_button|btn_close_menu|`wClose|noflags|0|0|"
+    lines[#lines + 1] = "end_dialog|plant_main|Close||"
+
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 6. SETTINGS & CHEAT SHIELD SUB-DIALOG (apply mod)
+showPlantSettingsDialog = function()
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wApply Mod & Protection``|left|32|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_textbox|`wConfigure movement and protection toggles:|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        string.format("add_checkbox|chk_modfly|ModFly (Noclip & Air Movement)|%d|", CFG.use_modfly and 1 or 0),
+        string.format("add_checkbox|chk_antilava|Anti-Lava & Hazard Shield|%d|", CFG.anti_lava and 1 or 0),
+        string.format("add_checkbox|chk_mode3|3-Tile Planting (3zigzag Fast)|%d|", (CFG.plant_mode == "3zigzag") and 1 or 0),
+        string.format("add_checkbox|chk_splice|Splice Mode (Plant 2 Seeds)|%d|", CFG.splice_mode and 1 or 0),
+        string.format("add_checkbox|chk_reconnect|Auto Reconnect on Disconnect|%d|", CFG.auto_reconnect and 1 or 0),
+        string.format("add_checkbox|chk_shield|Touch Shield (Anti-Punch Dialog)|%d|", (UI_STATE.touch_shield ~= false) and 1 or 0),
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_button|btn_save_settings|`wSave Settings `2(Save)|noflags|0|0|",
+        "add_button|btn_back_main|`wBack|noflags|0|0|",
+        "end_dialog|plant_settings|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 7. SEEDS & SPLICE SUB-DIALOG (set plant seed)
+showPlantSeedsDialog = function()
+    CFG.seed_1_id = ensureSeedID(CFG.seed_1_id)
+    if CFG.seed_2_id and tonumber(CFG.seed_2_id) and tonumber(CFG.seed_2_id) > 0 then
+        CFG.seed_2_id = ensureSeedID(CFG.seed_2_id)
+    end
+    local s1ID = tonumber(CFG.seed_1_id) or 17
+    local s2ID = tonumber(CFG.seed_2_id) or 0
+    local s1Name = getItemNameSafe(s1ID)
+    if s1Name == "" or s1Name:find("Unknown") then s1Name = resolveSeedName(s1ID) end
+    local s2Name = (s2ID > 0) and getItemNameSafe(s2ID) or "None (No Splice)"
+    if s2ID > 0 and (s2Name == "" or s2Name:find("Unknown")) then s2Name = resolveSeedName(s2ID) end
+    local s1Count = getInvCount(s1ID)
+    local s2Count = getInvCount(s2ID)
+
+    local iconID = (s1ID > 1 and s1ID % 2 == 1) and (s1ID - 1) or s1ID
+    if iconID <= 0 then iconID = 4585 end
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        string.format("add_label_with_icon|big|`wSet Plant Seed``|left|%d|", iconID),
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wSeed 1 (Primary): `b#%d `2(%s) `p- `wIn Bag: `2(%d seed)|left|", s1ID, s1Name, s1Count),
+        (s2ID > 0)
+            and string.format("add_textbox|`wSeed 2 (Splice): `b#%d `2(%s) `p- `wStatus: `2(Active)|left|", s2ID, s2Name)
+            or "add_textbox|`wSeed 2 (Splice): `4(None) `p- `wStatus: `4(Disabled)|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        string.format("add_button|btn_menu_set_seed1|`wSet Primary Seed `2(#%d)|noflags|0|0|", s1ID),
+        string.format("add_button|btn_menu_set_seed2|`wSet Splice Seed %s|noflags|0|0|", (s2ID > 0) and string.format("`2(#%d)", s2ID) or "`4(Disabled)"),
+        "add_button|btn_clear_splice|`wClear Splice Seed `4(Disable)|noflags|0|0|",
+        "add_button|btn_open_search_item|`wSearch Item Database `2(16K)|noflags|0|0|",
+        "add_spacer|small|",
+        "add_button|btn_back_main|`wBack|noflags|0|0|",
+        "end_dialog|plant_seeds|Close||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantSetSeed1Dialog = function()
+    CFG.seed_1_id = ensureSeedID(CFG.seed_1_id)
+    local s1ID = tonumber(CFG.seed_1_id) or 17
+    local s1Name = getItemNameSafe(s1ID)
+    if s1Name == "" or s1Name:find("Unknown") then s1Name = resolveSeedName(s1ID) end
+    local s1Count = getInvCount(s1ID)
+
+    local iconID = (s1ID > 1 and s1ID % 2 == 1) and (s1ID - 1) or s1ID
+    if iconID <= 0 then iconID = 4585 end
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        string.format("add_label_with_icon|big|`wSet Primary Seed``|left|%d|", iconID),
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wCurrent Seed: `b#%d `2(%s) `p- `wBag: `2(%d seed)|left|", s1ID, s1Name, s1Count),
+        "add_textbox|`p(Format: Item ID or Seed Name)|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        string.format("add_text_input|in_new_seed1|Seed Name or ID|%s|32|", tostring(s1ID)),
+        "add_spacer|small|",
+        "add_button|btn_save_seed1_entry|`wSave Seed `2(Save)|noflags|0|0|",
+        "add_button|btn_back_seeds|`wBack|noflags|0|0|",
+        "end_dialog|plant_set_seed1|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+showPlantSetSeed2Dialog = function()
+    if CFG.seed_2_id and tonumber(CFG.seed_2_id) and tonumber(CFG.seed_2_id) > 0 then
+        CFG.seed_2_id = ensureSeedID(CFG.seed_2_id)
+    end
+    local s2ID = tonumber(CFG.seed_2_id) or 0
+    local s2Name = (s2ID > 0) and getItemNameSafe(s2ID) or "None"
+    if s2ID > 0 and (s2Name == "" or s2Name:find("Unknown")) then s2Name = resolveSeedName(s2ID) end
+    local s2Count = getInvCount(s2ID)
+
+    local iconID = (s2ID > 0) and ((s2ID > 1 and s2ID % 2 == 1) and (s2ID - 1) or s2ID) or 4585
+    if iconID <= 0 then iconID = 4585 end
+
+    local curText = (s2ID > 0)
+        and string.format("`wCurrent Splice: `b#%d `2(%s) `p- `wBag: `2(%d seed)", s2ID, s2Name, s2Count)
+        or "`wCurrent Splice: `4(None) `p- `wStatus: `4(Disabled)"
+
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        string.format("add_label_with_icon|big|`wSet Splice Seed``|left|%d|", iconID),
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|%s|left|", curText),
+        "add_textbox|`p(Format: Seed ID / Name, or 0 to disable)|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        string.format("add_text_input|in_new_seed2|Splice Seed ID / Name|%s|32|", (s2ID > 0) and tostring(s2ID) or "0"),
+        "add_spacer|small|",
+        "add_button|btn_save_seed2_entry|`wSave Splice `2(Save)|noflags|0|0|",
+        "add_button|btn_back_seeds|`wBack|noflags|0|0|",
+        "end_dialog|plant_set_seed2|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 8. PACING SUB-DIALOG
+showPlantPacingDialog = function()
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wBot Speed & Delays``|left|1422|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_textbox|`wSelect speed preset or configure custom delay:|left|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        "add_spacer|small|",
+        "add_button|preset_speed_fast|`wAggressive Profile `2(120ms / 85ms)|noflags|0|0|",
+        "add_button|preset_speed_norm|`wStandard Profile `2(180ms / 110ms)|noflags|0|0|",
+        "add_spacer|small|",
+        string.format("add_text_input|in_plant_delay|Plant Delay (ms)|%d|8|", CFG.plant_delay or 180),
+        string.format("add_text_input|in_step_delay|Step Delay (ms)|%d|8|", CFG.step_delay or 110),
+        "add_spacer|small|",
+        "add_button|btn_save_pacing|`wSave Custom Delays `2(Save)|noflags|0|0|",
+        "add_button|btn_back_main|`wBack|noflags|0|0|",
+        "end_dialog|plant_pacing|Cancel||"
+    }
+    showClientDialog(table.concat(lines, "\n"))
+end
+
+-- 9. LOGS SUB-DIALOG (log activity bot)
+showPlantLogsDialog = function()
+    local curLogs = STATE.logs or {}
+    local lines = {
+        "set_default_color|`o",
+        "add_quick_exit|",
+        "add_label_with_icon|big|`wBot Activity Logs``|left|1422|",
+        "add_spacer|small|",
+        "add_textbox|`p------------------------------------------------------------|left|",
+        string.format("add_textbox|`wRecent Activity History: `2(%d Records)|left|", #curLogs),
+        "add_textbox|`p------------------------------------------------------------|left|",
         "add_spacer|small|"
     }
 
-    if #CFG.world_list == 0 then
-        table.insert(dLines, "add_textbox|`4(Antrean World Farm masih kosong. Silakan tempel di atas!)|left|")
+    local startIdx = math.max(1, #curLogs - 7)
+    if #curLogs == 0 then
+        lines[#lines + 1] = "add_textbox|`p- `wNo activity recorded yet.|left|"
     else
-        for i, e in ipairs(CFG.world_list) do
-            local st = getWorldEntryStatusTag(e)
-            local d = (e.door and e.door ~= "") and e.door or "-"
-            table.insert(dLines, string.format("add_textbox|`w%d. `9%s `o[Door: %s] `2[%s]|left|", i, e.name, d, st))
-            table.insert(dLines, string.format("add_button|boren_wreset_%d|Reset Status|noflags|0|0|", i))
-            table.insert(dLines, string.format("add_button|boren_wedit_%d|Edit|noflags|0|0|", i))
-            table.insert(dLines, string.format("add_button|boren_whapus_%d|Hapus|noflags|0|0|", i))
-            table.insert(dLines, "add_spacer|small|")
+        for i = #curLogs, startIdx, -1 do
+            local l = tostring(curLogs[i])
+            local col = "`w"
+            if l:find("Err") or l:find("Gagal") or l:find("Fail") then col = "`4"
+            elseif l:find("Berhasil") or l:find("Siap") or l:find("Dispatch") or l:find("Sukses") or l:find("Success") or l:find("Ready") then col = "`2"
+            elseif l:find("Warp") or l:find("Tanam") or l:find("Plant") then col = "`b"
+            end
+            lines[#lines + 1] = string.format("add_textbox|`p- %s%s|left|", col, l:gsub("|", "/"))
         end
     end
-
-    table.insert(dLines, "end_dialog|boren_plant_world_mgr|Tutup||")
-    return safeSendRawDialog(table.concat(dLines, "\n"))
+    lines[#lines + 1] = "add_spacer|small|"
+    lines[#lines + 1] = "add_button|btn_logs_refresh|`wRefresh Logs `2(Refresh)|noflags|0|0|"
+    lines[#lines + 1] = "add_button|btn_logs_clear|`wClear Logs `4(Clear)|noflags|0|0|"
+    lines[#lines + 1] = "add_button|btn_back_main|`wBack|noflags|0|0|"
+    lines[#lines + 1] = "end_dialog|plant_logs|Close||"
+    showClientDialog(table.concat(lines, "\n"))
 end
 
-openStorageListManagerDialog = function(fmt)
-    fmt = fmt or "colon"
+-- ============================================================================
+-- 20. DIALOG PACKET HANDLER (action|dialog_return)
+-- 100% BULLETPROOF ROUTING: NO SILENT CLOSES, INSTANT BACK NAVIGATION
+-- ============================================================================
+local function handleDialogReturn(pkt)
+    if not pkt or type(pkt) ~= "string" then return false end
 
-    local copyLines = {}
-    for _, e in ipairs(CFG.storage_world_list) do
-        local door = e.door or ""
-        if fmt == "colon" then
-            table.insert(copyLines, (door ~= "") and (e.name .. ":" .. door) or e.name)
-        elseif fmt == "pipe" then
-            table.insert(copyLines, (door ~= "") and (e.name .. "|" .. door) or e.name)
-        else
-            table.insert(copyLines, e.name)
-        end
-    end
-    local rawCopy = table.concat(copyLines, "\n")
-    local rawBoxText = table.concat(copyLines, ", ")
-    if ImGui and ImGui.SetClipboardText and rawCopy ~= "" then
-        pcall(ImGui.SetClipboardText, rawCopy)
-    end
-
-    local dLines = {
-        "set_default_color|`o",
-        "add_quick_exit|",
-        string.format("add_label_with_icon|big|`wKelola, Salin & Tempel Gudang (%d)``|left|242|", #CFG.storage_world_list),
-        "add_textbox|`oDi sini Anda bisa salin daftar gudang, tempel banyak gudang baru, dan edit/hapus gudang.|left|",
-        "add_spacer|small|",
-
-        -- Bagian 1: Salin Semua Gudang
-        "add_textbox|`2[1. Salin Semua Gudang Seed ke Clipboard]|left|",
-        string.format("add_text_input|boren_stcopy_box|Salin Gudang|%s|9999|", rawBoxText),
-        "add_button|boren_btn_stfmt_colon|Format Titik Dua (:)|noflags|0|0|",
-        "add_button|boren_btn_stfmt_pipe|Format Garis (|)|noflags|0|0|",
-        "add_button|boren_btn_stfmt_name|Hanya Nama Gudang|noflags|0|0|",
-        "add_spacer|small|",
-
-        -- Bagian 2: Tempel Banyak / Tambah Gudang
-        "add_textbox|`2[2. Tempel / Tambah Gudang Seed ke Antrean]|left|",
-        "add_textbox|`eTempel 1 atau banyak gudang (Format: WORLD:ID / WORLD|ID / WORLD). Bebas koma, spasi, enter.|left|",
-        "add_text_input|boren_stpaste_raw|Tempel Gudang di sini:||9999|",
-        "add_checkbox|boren_stpaste_replace|Ganti semua gudang (Replace)|0|",
-        "add_button|boren_submit_stpaste|`2+ Tempel / Tambah ke Antrean|noflags|0|0|",
-        "add_spacer|small|",
-
-        -- Bagian 3: Daftar Gudang & Aksi Edit/Hapus
-        string.format("add_textbox|`2[3. Daftar Antrean Gudang (%d Gudang)]|left|", #CFG.storage_world_list)
-    }
-
-    if #CFG.storage_world_list == 0 then
-        table.insert(dLines, "add_textbox|`4(Daftar Gudang Seed masih kosong. Silakan tempel di atas!)|left|")
-    else
-        for i, e in ipairs(CFG.storage_world_list) do
-            local d = (e.door and e.door ~= "") and e.door or "-"
-            local act = (i == STATE.active_storage_idx) and " `2[AKTIF]" or ""
-            table.insert(dLines, string.format("add_textbox|`w%d. `9%s `o[Door: %s]%s|left|", i, e.name, d, act))
-            table.insert(dLines, string.format("add_button|boren_stedit_%d|Edit|noflags|0|0|", i))
-            table.insert(dLines, string.format("add_button|boren_sthapus_%d|Hapus|noflags|0|0|", i))
-            table.insert(dLines, "add_spacer|small|")
-        end
-    end
-
-    table.insert(dLines, "end_dialog|boren_plant_stor_mgr|Tutup||")
-    return safeSendRawDialog(table.concat(dLines, "\n"))
-end
-
-openEditWorldEntryDialog = function(idx)
-    idx = tonumber(idx) or 0
-    local e = CFG.world_list[idx]
-    if not e then return false end
-    local dLines = {
-        "set_default_color|`o",
-        string.format("add_label_with_icon|big|`wEdit World Farm #%d``|left|2|", idx),
-        "add_textbox|`oUbah nama world atau Door ID di bawah ini:|left|",
-        "add_spacer|small|",
-        string.format("add_text_input|boren_ed_wname|Nama World|%s|32|", e.name or ""),
-        string.format("add_text_input|boren_ed_wdoor|Door ID (Kosong = White Door)|%s|32|", e.door or ""),
-        "add_spacer|small|",
-        string.format("add_button|boren_save_wedit_%d|`2Simpan Perubahan|noflags|0|0|", idx),
-        "end_dialog|boren_edit_w_dlg|Batal||"
-    }
-    return safeSendRawDialog(table.concat(dLines, "\n"))
-end
-
-openEditStorageEntryDialog = function(idx)
-    idx = tonumber(idx) or 0
-    local e = CFG.storage_world_list[idx]
-    if not e then return false end
-    local dLines = {
-        "set_default_color|`o",
-        string.format("add_label_with_icon|big|`wEdit Gudang Seed #%d``|left|242|", idx),
-        "add_textbox|`oUbah nama gudang atau Door ID di bawah ini:|left|",
-        "add_spacer|small|",
-        string.format("add_text_input|boren_ed_sname|Nama Gudang|%s|32|", e.name or ""),
-        string.format("add_text_input|boren_ed_sdoor|Door ID (Kosong = White Door)|%s|32|", e.door or ""),
-        "add_spacer|small|",
-        string.format("add_button|boren_save_stedit_%d|`2Simpan Perubahan|noflags|0|0|", idx),
-        "end_dialog|boren_edit_s_dlg|Batal||"
-    }
-    return safeSendRawDialog(table.concat(dLines, "\n"))
-end
-
-openPasteWorldListDialog = function(isStorage)
-    if isStorage then
-        return openStorageListManagerDialog()
-    else
-        return openWorldListManagerDialog()
-    end
-end
-
-openCopyAllWorldsDialog = function(isStorage, fmt)
-    if isStorage then
-        return openStorageListManagerDialog(fmt)
-    else
-        return openWorldListManagerDialog(fmt)
-    end
-end
-
--- Hook dialog return untuk memproses submit Quick Paste & Copy Format & Edit/Hapus
-local function onSendPacketDialogHook(ptype, pkt)
-    if type(pkt) ~= "string" or not pkt:find("action|dialog_return", 1, true) then return false end
+    -- Helper untuk parsing fields secara aman
     local fields = {}
     for line in pkt:gmatch("[^\r\n]+") do
         local k, v = line:match("^([^|]+)|(.*)$")
@@ -3467,8 +4542,87 @@ local function onSendPacketDialogHook(ptype, pkt)
     local dName = fields.dialog_name or ""
     local btn = fields.buttonClicked or ""
 
-    if dName == "boren_plant_world_mgr" or dName == "boren_paste_farm_mgr" or dName == "boren_copy_farm_mgr" then
-        if btn == "boren_btn_wreset_all" then
+    -- A. MAIN DASHBOARD DIALOG (/plant)
+    if dName == "plant_main" or pkt:find("dialog_name|plant_main") then
+        if btn == "btn_start_bot" or pkt:find("buttonClicked|btn_start_bot") then
+            startBot()
+            showPlantMainDialog()
+            return true
+        elseif btn == "btn_stop_bot" or pkt:find("buttonClicked|btn_stop_bot") then
+            stopBot()
+            showPlantMainDialog()
+            return true
+        elseif btn == "btn_sync_curr" or pkt:find("buttonClicked|btn_sync_curr") then
+            local cw = getCurrentWorldSafe()
+            showPlantAddCurrentWorldDialog(cw)
+            return true
+        elseif btn == "btn_menu_queue" or pkt:find("buttonClicked|btn_menu_queue") then
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_menu_storage" or pkt:find("buttonClicked|btn_menu_storage") then
+            showPlantStorageDialog()
+            return true
+        elseif btn == "btn_menu_seeds" or pkt:find("buttonClicked|btn_menu_seeds") then
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_menu_settings" or pkt:find("buttonClicked|btn_menu_settings") then
+            showPlantSettingsDialog()
+            return true
+        elseif btn == "btn_menu_pacing" or pkt:find("buttonClicked|btn_menu_pacing") then
+            showPlantPacingDialog()
+            return true
+        elseif btn == "btn_menu_logs" or pkt:find("buttonClicked|btn_menu_logs") then
+            showPlantLogsDialog()
+            return true
+        elseif btn == "btn_close_menu" or pkt:find("buttonClicked|btn_close_menu") then
+            return true
+        end
+        return true
+
+    -- B. QUEUE MANAGER DIALOG (MODULAR, SAFE RETURN TO /plant)
+    elseif dName == "plant_queue" or dName == "plant_add_w" or dName == "plant_batch_w" or dName == "plant_queue_list" or dName == "plant_queue_file" or dName == "boren_plant_world_mgr" or pkt:find("dialog_name|plant_queue") or pkt:find("dialog_name|plant_add_w") or pkt:find("dialog_name|plant_batch_w") or pkt:find("dialog_name|plant_queue_list") or pkt:find("dialog_name|plant_queue_file") or pkt:find("dialog_name|boren_plant_world_mgr") then
+        if btn == "btn_menu_add_world" or pkt:find("buttonClicked|btn_menu_add_world") then
+            showPlantAddWorldDialog()
+            return true
+        elseif btn == "btn_menu_batch_world" or btn == "btn_open_batch_dialog" or pkt:find("buttonClicked|btn_menu_batch_world") or pkt:find("buttonClicked|btn_open_batch_dialog") then
+            showPlantQueueBatchDialog()
+            return true
+        elseif btn == "btn_menu_list_world" or pkt:find("buttonClicked|btn_menu_list_world") then
+            showPlantQueueListDialog()
+            return true
+        elseif btn == "btn_menu_file_world" or pkt:find("buttonClicked|btn_menu_file_world") then
+            showPlantQueueFileDialog()
+            return true
+        elseif btn == "btn_back_queue" or pkt:find("buttonClicked|btn_back_queue") then
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_back_main" or btn == "boren_btn_back_main" or pkt:find("buttonClicked|btn_back_main") or pkt:find("buttonClicked|boren_btn_back_main") then
+            showPlantMainDialog()
+            return true
+        elseif btn == "btn_add_world_entry" or pkt:find("buttonClicked|btn_add_world_entry") then
+            local wName = fields.in_new_world or pkt:match("in_new_world|([^|\r\n]+)") or ""
+            local dId = fields.in_new_door or pkt:match("in_new_door|([^|\r\n]+)") or ""
+            wName = wName:gsub("^%s+", ""):gsub("%s+$", ""):upper()
+            dId = dId:gsub("^%s+", ""):gsub("%s+$", "")
+            if wName ~= "" then
+                local token = (dId ~= "") and (wName .. ":" .. dId) or wName
+                local added, _, _, summary = parseAndValidateWorldBatch(token, false)
+                addLog(string.format("[+ World] %s ditambahkan ke antrean.", token))
+                if sendNotification then pcall(sendNotification, "World " .. token .. " ditambahkan!") end
+            end
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_add_batch_worlds" or pkt:find("buttonClicked|btn_add_batch_worlds") then
+            local batchRaw = fields.in_batch_worlds or pkt:match("in_batch_worlds|([^|\r\n]+)") or ""
+            batchRaw = batchRaw:gsub("^%s+", ""):gsub("%s+$", "")
+            if batchRaw ~= "" then
+                local added, _, _, summary = parseAndValidateWorldBatch(batchRaw, false)
+                addLog("[+ Batch] " .. summary)
+                if sendNotification then pcall(sendNotification, summary) end
+            end
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_queue_reset_all" or btn == "boren_btn_wreset_all" or pkt:find("buttonClicked|btn_queue_reset_all") then
             for _, w in ipairs(CFG.world_list) do
                 w.done = false
                 w.status = "ANTRI"
@@ -3476,160 +4630,391 @@ local function onSendPacketDialogHook(ptype, pkt)
             STATE.active_world_idx = 1
             persistConfig()
             updateWorldDisplayList()
-            addLog("[World Farm] Semua status world berhasil di-reset ke ANTRE!")
-            if sendNotification then pcall(sendNotification, "Semua status world di-reset ke ANTRE!") end
-            openWorldListManagerDialog()
+            addLog("[Antrean World] Semua status world berhasil di-reset ke Siap!")
+            if sendNotification then pcall(sendNotification, "Semua world di-reset ke Siap!") end
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_queue_clear_all" or btn == "boren_btn_wclear" or pkt:find("buttonClicked|btn_queue_clear_all") then
+            CFG.world_list = {}
+            STATE.active_world_idx = 1
+            persistConfig()
+            updateWorldDisplayList()
+            addLog("[Antrean World] Seluruh antrean world berhasil dikosongkan.")
+            if sendNotification then pcall(sendNotification, "Antrean world dikosongkan!") end
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_queue_save_file" or btn == "boren_btn_wsave" or pkt:find("buttonClicked|btn_queue_save_file") then
+            savePlantWorldsToFile(false)
+            showPlantQueueDialog()
+            return true
+        elseif btn == "btn_queue_load_file" or btn == "boren_btn_wload" or pkt:find("buttonClicked|btn_queue_load_file") then
+            loadPlantWorldsFromFile()
+            showPlantQueueDialog()
             return true
         end
 
-        local resetIdx = btn:match("^boren_wreset_(%d+)$")
-        if resetIdx then
-            local idx = tonumber(resetIdx)
-            if idx and CFG.world_list[idx] then
-                CFG.world_list[idx].done = false
-                CFG.world_list[idx].status = "ANTRI"
-                persistConfig()
-                updateWorldDisplayList()
-                addLog(string.format("[World Farm] Status %s di-reset ke ANTRE.", CFG.world_list[idx].name))
-                if sendNotification then pcall(sendNotification, "Status " .. CFG.world_list[idx].name .. " di-reset!") end
-                openWorldListManagerDialog()
-            end
-            return true
-        end
-
-        if btn == "boren_btn_wfmt_colon" or btn == "boren_btn_fmt_colon" then
-            openWorldListManagerDialog("colon")
-            return true
-        elseif btn == "boren_btn_wfmt_pipe" or btn == "boren_btn_fmt_pipe" then
-            openWorldListManagerDialog("pipe")
-            return true
-        elseif btn == "boren_btn_wfmt_name" or btn == "boren_btn_fmt_name" then
-            openWorldListManagerDialog("name_only")
-            return true
-        elseif btn == "boren_submit_wpaste" or btn == "boren_submit_paste" then
-            local raw = pkt:match("boren_wpaste_raw|(.-)\nboren_wpaste_replace|")
-                or pkt:match("boren_paste_raw|(.-)\nboren_paste_replace|")
-                or pkt:match("boren_wpaste_raw|(.-)\nbuttonClicked|")
-                or pkt:match("boren_paste_raw|(.-)\nbuttonClicked|")
-                or fields.boren_wpaste_raw or fields.boren_paste_raw or ""
-            local isReplace = (fields.boren_wpaste_replace == "1" or fields.boren_paste_replace == "1")
-            local added, dups, ignored, summary = parseAndValidateWorldBatch(raw, isReplace)
-            addLog("[Quick Paste Farm] " .. summary)
-            if sendNotification then pcall(sendNotification, summary) end
-            openWorldListManagerDialog()
-            return true
-        end
-
-        local editIdx = btn:match("^boren_wedit_(%d+)$")
-        if editIdx then
-            openEditWorldEntryDialog(tonumber(editIdx))
-            return true
-        end
-
-        local hapusIdx = btn:match("^boren_whapus_(%d+)$")
-        if hapusIdx then
-            local idx = tonumber(hapusIdx)
+        local delIdx = btn:match("^queue_del_(%d+)$") or btn:match("^boren_whapus_(%d+)$")
+        if delIdx then
+            local idx = tonumber(delIdx)
             if idx and CFG.world_list[idx] then
                 local removed = table.remove(CFG.world_list, idx)
-                if STATE.active_world_idx > #CFG.world_list then
-                    STATE.active_world_idx = 1
-                end
+                if STATE.active_world_idx > #CFG.world_list then STATE.active_world_idx = 1 end
                 persistConfig()
                 updateWorldDisplayList()
-                addLog(string.format("[World Farm] Dihapus dari antrean: %s", removed.name))
+                addLog(string.format("[Antrean World] Dihapus: %s", removed.name))
                 if sendNotification then pcall(sendNotification, "Dihapus: " .. removed.name) end
-                openWorldListManagerDialog()
             end
+            showPlantQueueDialog()
             return true
         end
+
+        -- Jika user menutup dialog tanpa klik tombol
         return true
 
-    elseif dName == "boren_plant_stor_mgr" or dName == "boren_paste_stor_mgr" or dName == "boren_copy_stor_mgr" then
-        if btn == "boren_btn_stfmt_colon" or btn == "boren_btn_fmt_colon" then
-            openStorageListManagerDialog("colon")
+    -- C. STORAGE MANAGER DIALOG (MODULAR, SAFE RETURN TO /plant)
+    elseif dName == "plant_storage" or dName == "plant_add_stor" or dName == "plant_thresh_stor" or dName == "plant_stor_list" or dName == "plant_stor_file" or dName == "boren_plant_stor_mgr" or pkt:find("dialog_name|plant_storage") or pkt:find("dialog_name|plant_add_stor") or pkt:find("dialog_name|plant_thresh_stor") or pkt:find("dialog_name|plant_stor_list") or pkt:find("dialog_name|plant_stor_file") or pkt:find("dialog_name|boren_plant_stor_mgr") then
+        if btn == "btn_menu_add_storage" or pkt:find("buttonClicked|btn_menu_add_storage") then
+            showPlantAddStorageDialog()
             return true
-        elseif btn == "boren_btn_stfmt_pipe" or btn == "boren_btn_fmt_pipe" then
-            openStorageListManagerDialog("pipe")
+        elseif btn == "btn_menu_thresh_storage" or pkt:find("buttonClicked|btn_menu_thresh_storage") then
+            showPlantStorageThreshDialog()
             return true
-        elseif btn == "boren_btn_stfmt_name" or btn == "boren_btn_fmt_name" then
-            openStorageListManagerDialog("name_only")
+        elseif btn == "btn_menu_list_storage" or pkt:find("buttonClicked|btn_menu_list_storage") then
+            showPlantStorageListDialog()
             return true
-        elseif btn == "boren_submit_stpaste" or btn == "boren_submit_paste" then
-            local raw = pkt:match("boren_stpaste_raw|(.-)\nboren_stpaste_replace|")
-                or pkt:match("boren_paste_raw|(.-)\nboren_paste_replace|")
-                or pkt:match("boren_stpaste_raw|(.-)\nbuttonClicked|")
-                or pkt:match("boren_paste_raw|(.-)\nbuttonClicked|")
-                or fields.boren_stpaste_raw or fields.boren_paste_raw or ""
-            local isReplace = (fields.boren_stpaste_replace == "1" or fields.boren_paste_replace == "1")
-            local added, dups, ignored, summary = parseAndValidateStorageBatch(raw, isReplace)
-            addLog("[Quick Paste Gudang] " .. summary)
-            if sendNotification then pcall(sendNotification, summary) end
-            openStorageListManagerDialog()
+        elseif btn == "btn_menu_file_storage" or pkt:find("buttonClicked|btn_menu_file_storage") then
+            showPlantStorageFileDialog()
+            return true
+        elseif btn == "btn_back_storage" or pkt:find("buttonClicked|btn_back_storage") then
+            showPlantStorageDialog()
+            return true
+        elseif btn == "btn_back_main" or btn == "boren_btn_back_main" or pkt:find("buttonClicked|btn_back_main") or pkt:find("buttonClicked|boren_btn_back_main") then
+            showPlantMainDialog()
+            return true
+        elseif btn == "btn_add_stor_entry" or pkt:find("buttonClicked|btn_add_stor_entry") then
+            local sName = fields.in_new_stor_world or pkt:match("in_new_stor_world|([^|\r\n]+)") or ""
+            local dId = fields.in_new_stor_door or pkt:match("in_new_stor_door|([^|\r\n]+)") or ""
+            sName = sName:gsub("^%s+", ""):gsub("%s+$", ""):upper()
+            dId = dId:gsub("^%s+", ""):gsub("%s+$", "")
+            if sName ~= "" then
+                local token = (dId ~= "") and (sName .. ":" .. dId) or sName
+                local added, _, _, summary = parseAndValidateStorageBatch(token, false)
+                addLog(string.format("[+ Gudang] %s ditambahkan.", token))
+                if sendNotification then pcall(sendNotification, "Gudang " .. token .. " ditambahkan!") end
+            end
+            showPlantStorageDialog()
+            return true
+        elseif btn == "btn_save_stor_thresh" or pkt:find("buttonClicked|btn_save_stor_thresh") then
+            local minBp = tonumber(fields.in_min_bp or pkt:match("in_min_bp|(%d+)"))
+            local tarBp = tonumber(fields.in_tar_bp or pkt:match("in_tar_bp|(%d+)"))
+            if minBp then CFG.min_seed_bp = minBp end
+            if tarBp then CFG.target_seed_bp = tarBp end
+            persistConfig()
+            addLog(string.format("[Gudang] Batas restock tas disimpan: Min=%d, Target=%d", CFG.min_seed_bp, CFG.target_seed_bp))
+            if sendNotification then pcall(sendNotification, "Batas pengambilan tas disimpan!") end
+            showPlantStorageDialog()
+            return true
+        elseif btn == "btn_stor_save_file" or btn == "boren_btn_stsave" or pkt:find("buttonClicked|btn_stor_save_file") then
+            savePlantStoragesToFile(false)
+            showPlantStorageDialog()
+            return true
+        elseif btn == "btn_stor_load_file" or btn == "boren_btn_stload" or pkt:find("buttonClicked|btn_stor_load_file") then
+            loadPlantStoragesFromFile()
+            showPlantStorageDialog()
+            return true
+        elseif btn == "btn_stor_clear_all" or btn == "boren_btn_stclear" or pkt:find("buttonClicked|btn_stor_clear_all") then
+            CFG.storage_world_list = {}
+            STATE.active_storage_idx = 1
+            persistConfig()
+            updateStorageDisplayList()
+            addLog("[Gudang Seed] Seluruh daftar gudang dikosongkan.")
+            if sendNotification then pcall(sendNotification, "Daftar gudang dikosongkan!") end
+            showPlantStorageDialog()
             return true
         end
 
-        local editIdx = btn:match("^boren_stedit_(%d+)$")
-        if editIdx then
-            openEditStorageEntryDialog(tonumber(editIdx))
-            return true
-        end
-
-        local hapusIdx = btn:match("^boren_sthapus_(%d+)$")
-        if hapusIdx then
-            local idx = tonumber(hapusIdx)
+        local delStorIdx = btn:match("^stor_del_(%d+)$") or btn:match("^boren_sthapus_(%d+)$")
+        if delStorIdx then
+            local idx = tonumber(delStorIdx)
             if idx and CFG.storage_world_list[idx] then
                 local removed = table.remove(CFG.storage_world_list, idx)
-                if STATE.active_storage_idx > #CFG.storage_world_list then
-                    STATE.active_storage_idx = 1
-                end
+                if STATE.active_storage_idx > #CFG.storage_world_list then STATE.active_storage_idx = 1 end
                 persistConfig()
                 updateStorageDisplayList()
-                addLog(string.format("[Gudang Seed] Dihapus dari antrean: %s", removed.name))
-                if sendNotification then pcall(sendNotification, "Dihapus: " .. removed.name) end
-                openStorageListManagerDialog()
+                addLog(string.format("[Gudang Seed] Dihapus: %s", removed.name))
+                if sendNotification then pcall(sendNotification, "Gudang dihapus: " .. removed.name) end
             end
+            showPlantStorageDialog()
+            return true
+        end
+
+        return true
+
+    -- D. SEEDS & SPLICE SUB-DIALOG (MODULAR, COMPACT SUB-DIALOGS)
+    elseif dName == "plant_seeds" or dName == "plant_set_seed1" or dName == "plant_set_seed2" or pkt:find("dialog_name|plant_seeds") or pkt:find("dialog_name|plant_set_seed1") or pkt:find("dialog_name|plant_set_seed2") then
+        if btn == "btn_menu_set_seed1" or pkt:find("buttonClicked|btn_menu_set_seed1") then
+            showPlantSetSeed1Dialog()
+            return true
+        elseif btn == "btn_menu_set_seed2" or pkt:find("buttonClicked|btn_menu_set_seed2") then
+            showPlantSetSeed2Dialog()
+            return true
+        elseif btn == "btn_back_seeds" or pkt:find("buttonClicked|btn_back_seeds") then
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_save_seed1_entry" or pkt:find("buttonClicked|btn_save_seed1_entry") then
+            local s1 = fields.in_new_seed1 or pkt:match("in_new_seed1|([^|\r\n]+)")
+            if s1 and s1 ~= "" then
+                local seedID, sName = BOREN_ITEM_DB:resolveSeedID(s1)
+                if seedID and seedID > 0 then
+                    CFG.seed_1_id = seedID
+                    CFG.seed_1_name = (sName ~= "") and sName or resolveSeedName(seedID)
+                    STATE.buf_seed_1_id = seedID
+                    persistConfig()
+                    addLog(string.format("[Seed 1] Saved: #%d (%s)", seedID, CFG.seed_1_name))
+                    if sendNotification then pcall(sendNotification, string.format("Seed 1: #%d (%s) saved!", seedID, CFG.seed_1_name)) end
+                end
+            end
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_save_seed2_entry" or pkt:find("buttonClicked|btn_save_seed2_entry") then
+            local s2 = fields.in_new_seed2 or pkt:match("in_new_seed2|([^|\r\n]+)")
+            if s2 and s2 ~= "" and s2 ~= "0" and s2:lower() ~= "none" then
+                local seedID, sName = BOREN_ITEM_DB:resolveSeedID(s2)
+                if seedID and seedID > 0 then
+                    CFG.seed_2_id = seedID
+                    CFG.seed_2_name = (sName ~= "") and sName or resolveSeedName(seedID)
+                    CFG.splice_mode = true
+                    STATE.buf_seed_2_id = seedID
+                    persistConfig()
+                    addLog(string.format("[Seed 2] Saved Splice: #%d (%s)", seedID, CFG.seed_2_name))
+                    if sendNotification then pcall(sendNotification, string.format("Splice Seed 2: #%d (%s) saved!", seedID, CFG.seed_2_name)) end
+                else
+                    CFG.seed_2_id = 0
+                    CFG.seed_2_name = "None"
+                    CFG.splice_mode = false
+                    STATE.buf_seed_2_id = 0
+                    persistConfig()
+                end
+            else
+                CFG.seed_2_id = 0
+                CFG.seed_2_name = "None"
+                CFG.splice_mode = false
+                STATE.buf_seed_2_id = 0
+                persistConfig()
+                addLog("[Seed 2] Splice mode disabled.")
+                if sendNotification then pcall(sendNotification, "Splice disabled.") end
+            end
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_clear_splice" or pkt:find("buttonClicked|btn_clear_splice") then
+            CFG.seed_2_id = 0
+            CFG.seed_2_name = "None"
+            CFG.splice_mode = false
+            STATE.buf_seed_2_id = 0
+            persistConfig()
+            addLog("[Seed 2] Splice mode disabled.")
+            if sendNotification then pcall(sendNotification, "Splice disabled (Seed 1 only).") end
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_apply_seeds" or pkt:find("buttonClicked|btn_apply_seeds") then
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_open_search_item" or pkt:find("buttonClicked|btn_open_search_item") then
+            showPlantItemSearchDialog("", {})
+            return true
+        elseif btn == "btn_back_main" or pkt:find("buttonClicked|btn_back_main") then
+            showPlantMainDialog()
             return true
         end
         return true
 
-    elseif dName == "boren_edit_w_dlg" then
-        local saveIdx = btn:match("^boren_save_wedit_(%d+)$")
-        if saveIdx then
-            local idx = tonumber(saveIdx)
-            if idx and CFG.world_list[idx] then
-                local newName = tostring(fields.boren_ed_wname or ""):gsub("%s+", ""):upper()
-                local newDoor = tostring(fields.boren_ed_wdoor or ""):gsub("^%s+", ""):gsub("%s+$", "")
-                if newName ~= "" then
-                    CFG.world_list[idx].name = newName
-                    CFG.world_list[idx].door = newDoor
-                    persistConfig()
-                    updateWorldDisplayList()
-                    addLog(string.format("[World Farm #%d] Diperbarui: %s [Door: %s]", idx, newName, (newDoor ~= "" and newDoor or "-")))
-                    if sendNotification then pcall(sendNotification, "World Farm diperbarui: " .. newName) end
-                end
+    -- E. SETTINGS & CHEAT SHIELD SUB-DIALOG
+    elseif dName == "plant_settings" or pkt:find("dialog_name|plant_settings") then
+        if btn == "btn_save_settings" or pkt:find("buttonClicked|btn_save_settings") then
+            CFG.use_modfly = (pkt:match("chk_modfly|1") ~= nil)
+            CFG.anti_lava = (pkt:match("chk_antilava|1") ~= nil)
+            CFG.plant_mode = (pkt:match("chk_mode3|1") ~= nil) and "3zigzag" or "1tile"
+            CFG.splice_mode = (pkt:match("chk_splice|1") ~= nil)
+            CFG.auto_reconnect = (pkt:match("chk_reconnect|1") ~= nil)
+            CFG.ignore_gems = (pkt:match("chk_ignoregems|1") ~= nil)
+            UI_STATE.touch_shield = (pkt:match("chk_shield|1") ~= nil)
+
+            persistConfig()
+            applyCheatToggles()
+
+            addLog(string.format("[Settings] Disimpan: ModFly=%s, AntiLava=%s, Mode=%s",
+                CFG.use_modfly and "ON" or "OFF",
+                CFG.anti_lava and "ON" or "OFF",
+                CFG.plant_mode))
+            if sendNotification then
+                pcall(sendNotification, "Pengaturan & Cheat Shield berhasil diterapkan!")
             end
-            openWorldListManagerDialog()
+            showPlantMainDialog()
+            return true
+        elseif btn == "btn_back_main" or pkt:find("buttonClicked|btn_back_main") then
+            showPlantMainDialog()
             return true
         end
         return true
 
-    elseif dName == "boren_edit_s_dlg" then
-        local saveIdx = btn:match("^boren_save_stedit_(%d+)$")
-        if saveIdx then
-            local idx = tonumber(saveIdx)
-            if idx and CFG.storage_world_list[idx] then
-                local newName = tostring(fields.boren_ed_sname or ""):gsub("%s+", ""):upper()
-                local newDoor = tostring(fields.boren_ed_sdoor or ""):gsub("^%s+", ""):gsub("%s+$", "")
-                if newName ~= "" then
-                    CFG.storage_world_list[idx].name = newName
-                    CFG.storage_world_list[idx].door = newDoor
-                    persistConfig()
-                    updateStorageDisplayList()
-                    addLog(string.format("[Gudang #%d] Diperbarui: %s [Door: %s]", idx, newName, (newDoor ~= "" and newDoor or "-")))
-                    if sendNotification then pcall(sendNotification, "Gudang diperbarui: " .. newName) end
-                end
+    -- F. SEARCH ITEM DATABASE SUB-DIALOG
+    elseif dName == "plant_search_db" or pkt:find("dialog_name|plant_search_db") then
+        local q = fields.in_search_q or pkt:match("in_search_q|([^|\r\n]+)") or ""
+        q = q:gsub("^%s+", ""):gsub("%s+$", "")
+
+        local pickS1 = btn:match("^use_s1_(%d+)$") or pkt:match("buttonClicked|use_s1_(%d+)")
+        if pickS1 then
+            local id = tonumber(pickS1)
+            if id and id > 0 then
+                CFG.seed_1_id = id
+                CFG.seed_1_name = BOREN_ITEM_DB:resolveName(id)
+                STATE.buf_seed_1_id = id
+                persistConfig()
+                addLog(string.format("[Item DB] Seed 1 disetel: #%d (%s)", id, CFG.seed_1_name))
+                if sendNotification then pcall(sendNotification, "Seed 1: #" .. id .. " (" .. CFG.seed_1_name .. ")") end
             end
-            openStorageListManagerDialog()
+            showPlantSeedsDialog()
+            return true
+        end
+
+        local pickS2 = btn:match("^use_s2_(%d+)$") or pkt:match("buttonClicked|use_s2_(%d+)")
+        if pickS2 then
+            local id = tonumber(pickS2)
+            if id and id > 0 then
+                CFG.seed_2_id = id
+                CFG.seed_2_name = BOREN_ITEM_DB:resolveName(id)
+                CFG.splice_mode = true
+                STATE.buf_seed_2_id = id
+                persistConfig()
+                addLog(string.format("[Item DB] Seed 2 disetel: #%d (%s)", id, CFG.seed_2_name))
+                if sendNotification then pcall(sendNotification, "Seed 2: #" .. id .. " (" .. CFG.seed_2_name .. ")") end
+            end
+            showPlantSeedsDialog()
+            return true
+        end
+
+        if btn == "btn_do_search" or pkt:find("buttonClicked|btn_do_search") then
+            local found = {}
+            if q ~= "" then
+                found = BOREN_ITEM_DB:search(q, 5)
+            end
+            showPlantItemSearchDialog(q, found)
+            return true
+        elseif btn == "btn_back_seeds" or pkt:find("buttonClicked|btn_back_seeds") then
+            showPlantSeedsDialog()
+            return true
+        elseif btn == "btn_back_main" or pkt:find("buttonClicked|btn_back_main") then
+            showPlantMainDialog()
+            return true
+        end
+        return true
+
+    -- G. ADD CURRENT WORLD SUB-DIALOG
+    elseif dName == "plant_add_curr" or pkt:find("dialog_name|plant_add_curr") then
+        if btn == "btn_submit_cur_world" or pkt:find("buttonClicked|btn_submit_cur_world") then
+            local wName = fields.in_cur_world or pkt:match("in_cur_world|([^|\r\n]+)") or ""
+            local dId = fields.in_cur_door or pkt:match("in_cur_door|([^|\r\n]+)") or ""
+            local s1 = fields.in_cur_s1 or pkt:match("in_cur_s1|([^|\r\n]+)") or ""
+            local s2 = fields.in_cur_s2 or pkt:match("in_cur_s2|([^|\r\n]+)") or ""
+            local isSplice = (pkt:match("chk_cur_splice|1") ~= nil)
+
+            wName = wName:gsub("^%s+", ""):gsub("%s+$", ""):upper()
+            dId = dId:gsub("^%s+", ""):gsub("%s+$", "")
+            if wName ~= "" then
+                local token = (dId ~= "") and (wName .. ":" .. dId) or wName
+                local added, _, _, summary = parseAndValidateWorldBatch(token, false)
+                if s1 ~= "" then
+                    local id1 = BOREN_ITEM_DB:resolveSeedID(s1)
+                    if id1 and id1 > 0 then
+                        CFG.seed_1_id = id1
+                        CFG.seed_1_name = resolveSeedName(id1)
+                        STATE.buf_seed_1_id = id1
+                    end
+                end
+                if s2 ~= "" then
+                    local id2 = BOREN_ITEM_DB:resolveSeedID(s2)
+                    if id2 and id2 > 0 then
+                        CFG.seed_2_id = id2
+                        CFG.seed_2_name = resolveSeedName(id2)
+                        CFG.splice_mode = true
+                        STATE.buf_seed_2_id = id2
+                    end
+                elseif isSplice then
+                    CFG.splice_mode = true
+                end
+                persistConfig()
+                addLog(string.format("[+ World] %s ditambahkan ke antrean.", token))
+                if sendNotification then pcall(sendNotification, "World " .. token .. " ditambahkan!") end
+            end
+            showPlantMainDialog()
+            return true
+        elseif btn == "btn_back_main" or pkt:find("buttonClicked|btn_back_main") then
+            showPlantMainDialog()
+            return true
+        end
+        return true
+
+    -- H. PACING SUB-DIALOG
+    elseif dName == "plant_pacing" or pkt:find("dialog_name|plant_pacing") then
+        if btn == "preset_speed_fast" or pkt:find("buttonClicked|preset_speed_fast") then
+            CFG.plant_delay = 120
+            CFG.splice_delay = 100
+            CFG.step_delay = 85
+            persistConfig()
+            addLog("[Pacing] Profil Agresif aktif (120ms/85ms).")
+            if sendNotification then pcall(sendNotification, "Profil Agresif aktif!") end
+            showPlantPacingDialog()
+            return true
+        elseif btn == "preset_speed_norm" or pkt:find("buttonClicked|preset_speed_norm") then
+            CFG.plant_delay = 180
+            CFG.splice_delay = 160
+            CFG.step_delay = 110
+            persistConfig()
+            addLog("[Pacing] Profil Standar aktif (180ms/110ms).")
+            if sendNotification then pcall(sendNotification, "Profil Standar aktif!") end
+            showPlantPacingDialog()
+            return true
+        elseif btn == "preset_speed_safe" or pkt:find("buttonClicked|preset_speed_safe") then
+            CFG.plant_delay = 250
+            CFG.splice_delay = 220
+            CFG.step_delay = 140
+            persistConfig()
+            addLog("[Pacing] Profil Aman Anti-Lag aktif (250ms/140ms).")
+            if sendNotification then pcall(sendNotification, "Profil Aman aktif!") end
+            showPlantPacingDialog()
+            return true
+        elseif btn == "btn_save_pacing" or pkt:find("buttonClicked|btn_save_pacing") then
+            local pd = tonumber(fields.in_plant_delay or pkt:match("in_plant_delay|(%d+)"))
+            local spd = tonumber(fields.in_splice_delay or pkt:match("in_splice_delay|(%d+)"))
+            local sd = tonumber(fields.in_step_delay or pkt:match("in_step_delay|(%d+)"))
+            local wd = tonumber(fields.in_warp_delay or pkt:match("in_warp_delay|(%d+)"))
+            if pd then CFG.plant_delay = pd end
+            if spd then CFG.splice_delay = spd end
+            if sd then CFG.step_delay = sd end
+            if wd then CFG.warp_delay = wd end
+            persistConfig()
+            addLog("[Pacing] Jeda kustom berhasil disimpan.")
+            if sendNotification then pcall(sendNotification, "Jeda kustom disimpan!") end
+            showPlantPacingDialog()
+            return true
+        elseif btn == "btn_back_main" or pkt:find("buttonClicked|btn_back_main") then
+            showPlantMainDialog()
+            return true
+        end
+        return true
+
+    -- I. LOGS SUB-DIALOG
+    elseif dName == "plant_logs" or pkt:find("dialog_name|plant_logs") then
+        if btn == "btn_logs_clear" or pkt:find("buttonClicked|btn_logs_clear") then
+            STATE.logs = {}
+            addLog("[Logs] Seluruh riwayat log dibersihkan.")
+            showPlantLogsDialog()
+            return true
+        elseif btn == "btn_logs_refresh" or pkt:find("buttonClicked|btn_logs_refresh") then
+            showPlantLogsDialog()
+            return true
+        elseif btn == "btn_back_main" or pkt:find("buttonClicked|btn_back_main") then
+            showPlantMainDialog()
             return true
         end
         return true
@@ -3637,118 +5022,117 @@ local function onSendPacketDialogHook(ptype, pkt)
 
     return false
 end
+_G.handleDialogReturn = handleDialogReturn
 
-local function onVariantDialogHook(var)
-    if type(var) ~= "table" and type(var) ~= "userdata" then return false end
-    local v1, v2 = nil, nil
-    pcall(function() v1 = var.v1 or var[0] end)
-    pcall(function() v2 = var.v2 or var[1] end)
-    local fn = tostring(v1 or "")
-    local payload = tostring(v2 or "")
+local function plantDialogOnSendPacket(arg1, arg2)
+    -- Normalisasi argumen: Growlauncher dapat mengirimkan string murni atau tabel objek
+    local pStr = nil
+    local pType = nil
 
-    if fn == "OnDialogRequest" and payload ~= "" then
-        local endDlg = (payload:match("end_dialog|([^|\r\n]+)") or ""):lower()
-        local low = payload:lower()
-        if (STATE.pending_drop_id or 0) > 0 and (endDlg == "drop" or endDlg == "drop_item" or endDlg:find("drop", 1, true)
-            or low:find("how many to drop", 1, true) or low:find("drop_item", 1, true))
-        then
-            if not STATE.drop_confirmed then
-                STATE.drop_confirmed = true
-                if sendPacket then
-                    local pktStr = buildDropDialogReturn(payload, STATE.pending_drop_id, STATE.pending_drop_amt)
-                    pcall(sendPacket, 2, pktStr)
+    if type(arg1) == "string" then
+        pStr = arg1
+        pType = (type(arg2) == "number") and arg2 or nil
+    elseif type(arg2) == "string" then
+        pStr = arg2
+        pType = (type(arg1) == "number") and arg1 or nil
+    elseif type(arg1) == "table" then
+        pStr = arg1.str or arg1.packet or arg1.text or arg1.data or arg1[2] or arg1[1]
+        pType = tonumber(arg1.type)
+    elseif type(arg2) == "table" then
+        pStr = arg2.str or arg2.packet or arg2.text or arg2.data or arg2[2] or arg2[1]
+        pType = tonumber(arg2.type)
+    end
+
+    if not pStr or type(pStr) ~= "string" then return false end
+
+    -- 1. INTERSEPSI CHAT COMMAND (/plant, /p, /boren, /menu, /dialog)
+    local lowerP = pStr:lower()
+    if lowerP:find("/plant", 1, true) or lowerP:find("/p", 1, true) or lowerP:find("/boren", 1, true) or lowerP:find("/menu", 1, true) then
+        if lowerP:find("action|input", 1, true) or lowerP:find("text|/", 1, true) or lowerP:find("action|chat", 1, true) or lowerP:sub(1, 1) == "/" then
+            local cmd = lowerP:match("|text|(/[a-z0-9_]+)") or lowerP:match("text|(/[a-z0-9_]+)") or lowerP:match("(/[a-z0-9_]+)")
+            if cmd == "/plant" or cmd == "/p" or cmd == "/boren" or cmd == "/menu" or cmd == "/dialog" then
+                pcall(showPlantMainDialog)
+                if LogToConsole then
+                    pcall(LogToConsole, "`2[BOREN PLANT] `wMenu Dialog dibuka via chat: `e" .. tostring(cmd))
                 end
+                return true -- Blokir paket agar tidak mencetak "Unknown command" di game
             end
+        end
+    end
+
+    -- 2. INTERSEPSI BALASAN DIALOG (action|dialog_return)
+    if pStr:find("action|dialog_return", 1, true) then
+        if handleDialogReturn and handleDialogReturn(pStr) then
+            return true
+        end
+        if onSendPacketDialogHook and onSendPacketDialogHook(pType, pStr) then
             return true
         end
     end
+
     return false
 end
 
+-- Ekspor hook ke seluruh varian variabel global Growlauncher
+onSendPacket = plantDialogOnSendPacket
+OnSendPacket = plantDialogOnSendPacket
+_G.onSendPacket = plantDialogOnSendPacket
+_G.OnSendPacket = plantDialogOnSendPacket
+
+-- Registrasi hook resmi Growlauncher via SEMUA format (addHook, AddHook, 2-arg, 3-arg)
+local hookFuncs = { addHook, AddHook, hook, Hook }
+for _, h in ipairs(hookFuncs) do
+    if type(h) == "function" then
+        -- Format 2-Arg: h(func, event)
+        pcall(h, plantDialogOnSendPacket, "onsendpacket")
+        pcall(h, plantDialogOnSendPacket, "onSendPacket")
+        pcall(h, plantDialogOnSendPacket, "OnSendPacket")
+        -- Format 2-Arg reverse: h(event, func)
+        pcall(h, "onsendpacket", plantDialogOnSendPacket)
+        pcall(h, "onSendPacket", plantDialogOnSendPacket)
+        pcall(h, "OnSendPacket", plantDialogOnSendPacket)
+        -- Format 3-Arg: h(event, name, func)
+        pcall(h, "onsendpacket", "boren_plant_hook", plantDialogOnSendPacket)
+        pcall(h, "onSendPacket", "boren_plant_hook", plantDialogOnSendPacket)
+        pcall(h, "OnSendPacket", "boren_plant_hook", plantDialogOnSendPacket)
+
+        -- Raw hook untuk proteksi Anti-Take & Ignore Gems
+        pcall(h, onSendPacketRawCollectHook, "onsendpacketraw")
+        pcall(h, onSendPacketRawCollectHook, "onSendPacketRaw")
+        pcall(h, onSendPacketRawCollectHook, "OnSendPacketRaw")
+        pcall(h, "onsendpacketraw", "boren_plant_raw", onSendPacketRawCollectHook)
+        pcall(h, "onSendPacketRaw", "boren_plant_raw", onSendPacketRawCollectHook)
+        pcall(h, "OnSendPacketRaw", "boren_plant_raw", onSendPacketRawCollectHook)
+    end
+end
+
+if AddHookCallback then
+    pcall(AddHookCallback, plantDialogOnSendPacket, "onsendpacket")
+    pcall(AddHookCallback, plantDialogOnSendPacket, "onSendPacket")
+    pcall(AddHookCallback, "onsendpacket", plantDialogOnSendPacket)
+    pcall(AddHookCallback, "onSendPacket", plantDialogOnSendPacket)
+    pcall(AddHookCallback, onSendPacketRawCollectHook, "onsendpacketraw")
+    pcall(AddHookCallback, onSendPacketRawCollectHook, "onSendPacketRaw")
+end
+
+if applyHook then pcall(applyHook) end
+if ApplyHook then pcall(ApplyHook) end
+
+-- Inisialisasi awal saat script di-Run
+addLog("[Boren Plant Dialog] Script Auto Plant (In-Game Dialog) Berhasil Dimuat!")
+if LogToConsole then
+    pcall(LogToConsole, "`5[BOREN PLANT] `2Script Aktif! `wKetik `c/plant `watau `c/p `wdi chat game untuk membuka Menu Form Dialog.")
+end
+if sendNotification then
+    pcall(sendNotification, "Boren Auto Plant Siap! Ketik /plant di chat game.")
+end
+
+
 -- ============================================================================
--- 17. NATIVE GROWLAUNCHER MENU ("Boren Store - Auto Plant")
+-- 21. NATIVE UI GROWLAUNCHER INTEGRATION ("Boren Plant")
 -- ============================================================================
-updatePowerStatusList = function()
-    if not editValue then return end
-    local statusTitle = STATE.running and (STATE.paused and "STATUS: DIJEDA (PAUSE)" or "STATUS: SEDANG BERJALAN") or "STATUS: BERHENTI (OFF)"
-    local s1Info = string.format("%s (ID: %d) | Di Tas: %d", CFG.seed_1_name, CFG.seed_1_id, getInvCount(CFG.seed_1_id))
-    local s2Info = CFG.splice_mode and string.format("%s (ID: %d) | Di Tas: %d", CFG.seed_2_name, CFG.seed_2_id, getInvCount(CFG.seed_2_id)) or "Nonaktif (Hanya tanam 1 seed)"
-    local modeTxt = (CFG.plant_mode == "3zigzag") and "Tanam 3 Petak Sekaligus" or "Tanam 1 per 1 Petak"
-    local curWTxt = (STATE.active_farm_world ~= "") and STATE.active_farm_world or "(Belum masuk world)"
-
-    pcall(editValue, "ap_power_status_list", jsonEncode({
-        { statusTitle, STATE.status_text or "Siap digunakan" },
-        { "Pola Tanam", modeTxt },
-        { "World Farm Saat Ini", curWTxt },
-        { "Seed 1 (Utama)", s1Info },
-        { "Seed 2 (Splice)", s2Info },
-    }))
-end
-
-updateSeedStatusDisplay = function()
-    if not editValue then return end
-    local s1_id = STATE.buf_seed_1_id or CFG.seed_1_id
-    local s2_id = STATE.buf_seed_2_id or CFG.seed_2_id
-
-    local s1_dirty = (s1_id ~= CFG.seed_1_id)
-    local s2_dirty = (s2_id ~= CFG.seed_2_id)
-
-    local s1_name = resolveSeedName(s1_id)
-    local s2_name = resolveSeedName(s2_id)
-
-    local s1_title = s1_dirty and "⚠️ Seed 1 (Utama) [BELUM DISIMPAN]" or "✅ Seed 1 (Utama) [TERSIMPAN]"
-    local s1_desc = string.format("%s (ID: %d) | Di Tas: %d%s",
-        s1_name, s1_id, getInvCount(s1_id),
-        s1_dirty and " -> Klik 'Simpan Pilihan ID Seed' di bawah!" or " (Siap Ditanam)"
-    )
-
-    local s2_title = ""
-    local s2_desc = ""
-    if CFG.splice_mode then
-        if s1_id > 0 and s1_id == s2_id then
-            s2_title = "⚠️ Seed 2 (Splice) [ID SAMA DENGAN SEED 1]"
-            s2_desc = string.format("%s (ID: %d) -> Seed 1 & 2 tidak boleh sama! Masukkan ID berbeda.", s2_name, s2_id)
-        else
-            s2_title = s2_dirty and "⚠️ Seed 2 (Splice) [BELUM DISIMPAN]" or "✅ Seed 2 (Splice) [TERSIMPAN]"
-            s2_desc = string.format("%s (ID: %d) | Di Tas: %d%s",
-                s2_name, s2_id, getInvCount(s2_id),
-                s2_dirty and " -> Klik 'Simpan Pilihan ID Seed' di bawah!" or " (Siap Displice)"
-            )
-        end
-    else
-        s2_title = "ℹ️ Seed 2 (Splice) [NONAKTIF]"
-        s2_desc = "Mode Splice Nonaktif (Hanya tanam 1 jenis seed)"
-    end
-
-    pcall(editValue, "ap_seed_status_display", jsonEncode({
-        { s1_title, s1_desc },
-        { s2_title, s2_desc },
-    }))
-end
-
-updateBagDisplayList = function()
-    if not editValue then return end
-    local bList = {}
-    for _, it in ipairs(STATE.cached_inv) do
-        table.insert(bList, {
-            string.format("%s (ID: %d)", it.name, it.id),
-            string.format("Jumlah: %d", it.amount)
-        })
-    end
-    if #bList == 0 then table.insert(bList, { "Tas kosong", "-" }) end
-    pcall(editValue, "ap_bag_display_list", jsonEncode(bList))
-end
-
-updateLogDisplayList = function()
-    if not editValue then return end
-    local src = STATE.console_errors_only and STATE.error_logs or STATE.logs
-    local lList = {}
-    for _, l in ipairs(src) do
-        table.insert(lList, { l, "" })
-    end
-    if #lList == 0 then table.insert(lList, { "Belum ada log.", "" }) end
-    pcall(editValue, "ap_log_display_list", jsonEncode(lList))
-end
+local lastAliasEventTime = {}
+local isSyncingDelay = false
 
 local function createNativeUI(subName, iconName)
     if UserInterface and UserInterface.new then
@@ -3780,8 +5164,8 @@ local function registerNativePlantUI()
     -- Tab 1: Start & World Farm
     local uiFarm = createNativeUI("1. Start & World Farm", "PlayArrow")
     uiFarm:addLabelApp("Boren Store - Auto Plant & Splice", "Storefront")
-    uiFarm:addToggleButton("▶ START BOT (Mulai Tanam)", false, "ap_run_power")
-    uiFarm:addButton("■ STOP BOT (Matikan)", "ap_btn_stop")
+    uiFarm:addToggleButton("[START] START BOT (Mulai Tanam)", false, "ap_run_power")
+    uiFarm:addButton("[STOP] STOP BOT (Matikan)", "ap_btn_stop")
     uiFarm:addToggle("Jeda Bot Sementara (Pause)", false, "ap_pause_toggle", false)
     uiFarm:addDisplayList("Status & Info Bot", "Default", "ap_power_status_list")
     uiFarm:addDivider()
@@ -3794,7 +5178,7 @@ local function registerNativePlantUI()
     uiFarm:addLabel("Pengaturan Bibit (Input ID Manual):")
     uiFarm:addInputInt("ID Seed 1 (Utama)", tostring(CFG.seed_1_id), "Seed ID 1", "Contoh: 3 (Dirt) / 4585 (Pepper)", "Category", "ap_input_seed_1")
     uiFarm:addInputInt("ID Seed 2 (Splice)", tostring(CFG.seed_2_id), "Seed ID 2", "Contoh: 15 (Cave)", "Category", "ap_input_seed_2")
-    uiFarm:addButton("💾 Simpan Pilihan ID Seed", "ap_btn_save_seeds")
+    uiFarm:addButton("[SAVE] Simpan Pilihan ID Seed", "ap_btn_save_seeds")
     uiFarm:addDisplayList("Keterangan & Status ID Seed", "Default", "ap_seed_status_display")
     uiFarm:addDivider()
 
@@ -3803,15 +5187,15 @@ local function registerNativePlantUI()
     uiFarm:addInputString("Door ID (Opsional)", CFG.manual_door_text, "Door ID", "Kosongkan jika White Door", "DoorFront", "ap_manual_door_input")
     uiFarm:addButton("+ Tambah World ke Antrean", "ap_btn_add_world")
     uiFarm:addButton("+ Tambah World Saya Sekarang", "ap_btn_add_cur_world")
-    uiFarm:addButton("📋 Kelola, Salin & Tempel World", "ap_btn_view_worlds")
-    uiFarm:addButton("🔄 Reset Status Selesai (Tanam Ulang Semua)", "ap_btn_reset_status")
-    uiFarm:addButton("🗑️ Kosongkan Semua World Farm", "ap_btn_clear_worlds")
+    uiFarm:addButton("[LIST] Kelola, Salin & Tempel World", "ap_btn_view_worlds")
+    uiFarm:addButton("[RESET] Reset Status Selesai (Tanam Ulang Semua)", "ap_btn_reset_status")
+    uiFarm:addButton("[CLEAR] Kosongkan Semua World Farm", "ap_btn_clear_worlds")
     uiFarm:addDivider()
 
     uiFarm:addLabel("Cadangan File (Folder Download HP):")
     uiFarm:addDisplayList("Status File Download", "Default", "ap_file_info_list")
-    uiFarm:addButton("📥 Simpan Antrean ke Download", "ap_btn_save_worlds")
-    uiFarm:addButton("📤 Muat Antrean dari Download", "ap_btn_load_worlds")
+    uiFarm:addButton("[IMPORT] Simpan Antrean ke Download", "ap_btn_save_worlds")
+    uiFarm:addButton("[EXPORT] Muat Antrean dari Download", "ap_btn_load_worlds")
     uiFarm:addDisplayList("Daftar Antrean Farm", "Default", "ap_world_display_list")
 
     -- Tab 2: Gudang Seed (Storage)
@@ -3827,10 +5211,10 @@ local function registerNativePlantUI()
     uiStorage:addInputString("Nama World Gudang", CFG.manual_storage_text, "Gudang", "Ketik nama world gudang", "Public", "ap_manual_stor_input")
     uiStorage:addInputString("Door ID (Opsional)", CFG.manual_stor_door, "Door ID", "Kosongkan jika White Door", "DoorFront", "ap_manual_stor_door_input")
     uiStorage:addButton("+ Tambah Gudang ke Antrean", "ap_btn_add_storage")
-    uiStorage:addButton("📋 Kelola, Salin & Tempel Gudang", "ap_btn_view_storages")
-    uiStorage:addButton("📥 Simpan Antrean Gudang ke File", "ap_btn_save_storages")
-    uiStorage:addButton("📤 Muat Antrean Gudang dari File", "ap_btn_load_storages")
-    uiStorage:addButton("🗑️ Kosongkan Semua Gudang", "ap_btn_clear_storages")
+    uiStorage:addButton("[LIST] Kelola, Salin & Tempel Gudang", "ap_btn_view_storages")
+    uiStorage:addButton("[IMPORT] Simpan Antrean Gudang ke File", "ap_btn_save_storages")
+    uiStorage:addButton("[EXPORT] Muat Antrean Gudang dari File", "ap_btn_load_storages")
+    uiStorage:addButton("[CLEAR] Kosongkan Semua Gudang", "ap_btn_clear_storages")
     uiStorage:addDivider()
     uiStorage:addDisplayList("Daftar World Gudang Seed", "Default", "ap_storage_display_list")
 
@@ -3855,12 +5239,12 @@ local function registerNativePlantUI()
     -- Tab 4: Console & Tas
     local uiConsole = createNativeUI("4. Console & Tas", "Terminal")
     uiConsole:addLabelApp("Catatan Log & Isi Tas", "Terminal")
-    uiConsole:addButton("🗑️ Bersihkan Semua Catatan Log", "ap_btn_clear_logs")
+    uiConsole:addButton("[CLEAR] Bersihkan Semua Catatan Log", "ap_btn_clear_logs")
     uiConsole:addToggle("Hanya Tampilkan Pesan Error", STATE.console_errors_only, "ap_toggle_err_only", false)
     uiConsole:addDisplayList("Catatan Aktivitas Bot", "Default", "ap_log_display_list")
     uiConsole:addDivider()
     uiConsole:addLabel("Isi Tas / Backpack:")
-    uiConsole:addButton("🔄 Perbarui Tampilan Tas", "ap_btn_refresh_bag")
+    uiConsole:addButton("[RESET] Perbarui Tampilan Tas", "ap_btn_refresh_bag")
     uiConsole:addDisplayList("Daftar Barang di Tas", "Default", "ap_bag_display_list")
 
     -- Registrasi Kategori Tunggal & 4 Sub-Menu Resmi ke GrowLauncher
@@ -3878,85 +5262,7 @@ local function registerNativePlantUI()
 end
 
 -- ============================================================================
--- 17B. FILE BACKUP ENGINE (FARM WORLDS & STORAGE WORLDS)
--- ============================================================================
-savePlantWorldsToFile = function(silent)
-    local exportLines = {}
-    for _, e in ipairs(CFG.world_list) do
-        local line = (e.door and e.door ~= "") and (e.name .. ":" .. e.door) or e.name
-        table.insert(exportLines, line)
-    end
-    local exportTxt = table.concat(exportLines, "\n")
-    local fn = CFG.world_file_name or "boren_plant_worlds.txt"
-    local wrote = writeTextFileIfExists(fn, exportTxt)
 
-    if not silent then
-        local summary = string.format("Tersimpan %d world farm ke %s & Preferences.", #CFG.world_list, fn)
-        addLog("[Save World] " .. summary)
-        if sendNotification then pcall(sendNotification, summary) end
-        if updateFileInfoDisplayList then pcall(updateFileInfoDisplayList) end
-    end
-    return wrote
-end
-
-local function loadPlantWorldsFromFile()
-    local fn = CFG.world_file_name or "boren_plant_worlds.txt"
-    local raw = readTextFileIfExists(fn)
-    if raw and raw ~= "" then
-        local added, dups, ignored, summary = parseAndValidateWorldBatch(raw, true)
-        addLog(string.format("[Load World] Berhasil memuat %d world dari %s", added, fn))
-        if sendNotification then pcall(sendNotification, string.format("Berhasil memuat %d world dari Download!", added)) end
-    else
-        addLog("[Load World] File world tidak ditemukan atau kosong!")
-        if sendNotification then pcall(sendNotification, "File world belum ada atau kosong!") end
-    end
-    if updateFileInfoDisplayList then pcall(updateFileInfoDisplayList) end
-    if updateWorldDisplayList then pcall(updateWorldDisplayList) end
-end
-
-savePlantStoragesToFile = function(silent)
-    local exportLines = {}
-    for _, e in ipairs(CFG.storage_world_list) do
-        local line = (e.door and e.door ~= "") and (e.name .. ":" .. e.door) or e.name
-        table.insert(exportLines, line)
-    end
-    local exportTxt = table.concat(exportLines, "\n")
-    local fn = CFG.storage_file_name or "boren_plant_storage.txt"
-    local wrote = writeTextFileIfExists(fn, exportTxt)
-    writeTextFileIfExists("boren_plant_storages.txt", exportTxt)
-
-    if not silent then
-        local summary = string.format("Tersimpan %d gudang ke %s & Preferences.", #CFG.storage_world_list, fn)
-        addLog("[Save Storage] " .. summary)
-        if sendNotification then pcall(sendNotification, summary) end
-    end
-    return wrote
-end
-
-local function loadPlantStoragesFromFile()
-    local fn = CFG.storage_file_name or "boren_plant_storage.txt"
-    local raw = readTextFileIfExists(fn)
-    if not raw or raw == "" then
-        raw = readTextFileIfExists("boren_plant_storages.txt")
-        if raw and raw ~= "" then fn = "boren_plant_storages.txt" end
-    end
-    if raw and raw ~= "" then
-        local added, dups, ignored, summary = parseAndValidateStorageBatch(raw, true)
-        addLog(string.format("[Load Storage] Berhasil memuat %d gudang dari %s", added, fn))
-        if sendNotification then pcall(sendNotification, string.format("Berhasil memuat %d gudang dari file!", added)) end
-    else
-        addLog("[Load Storage] File gudang tidak ditemukan atau kosong!")
-        if sendNotification then pcall(sendNotification, "File gudang belum ada atau kosong!") end
-    end
-    if updateStorageDisplayList then pcall(updateStorageDisplayList) end
-end
-
--- ============================================================================
--- 18. NATIVE ON-VALUE EVENT DISPATCHER
--- ============================================================================
-local isSyncingSeed = false
-local isSyncingDelay = false
-local lastAliasEventTime = {}
 
 local function handlePlantUIValue(typeVal, name, val)
     -- Shift argumen jika GrowLauncher memanggil onValue(alias, val) atau alias ada di typeVal
@@ -4040,7 +5346,7 @@ local function handlePlantUIValue(typeVal, name, val)
         end
         updateSeedStatusDisplay()
         updatePowerStatusList()
-        local msg = string.format("✅ Berhasil Disimpan: Seed 1 = %s (ID: %d)", CFG.seed_1_name, CFG.seed_1_id)
+        local msg = string.format("[OK] Berhasil Disimpan: Seed 1 = %s (ID: %d)", CFG.seed_1_name, CFG.seed_1_id)
         if CFG.splice_mode and CFG.seed_2_id and CFG.seed_2_id > 0 then
             msg = msg .. string.format(" | Seed 2 = %s (ID: %d)", CFG.seed_2_name, CFG.seed_2_id)
         end
@@ -4299,27 +5605,20 @@ local ALL_UI_ALIASES = {
 }
 
 -- ============================================================================
--- 19. INITIALIZATION & HOOK BINDINGS (SESUAI STANDAR AUTO SOIL BUILDER)
--- ============================================================================
-ensureHooksInstalled()
-onSendPacket = onSendPacketDialogHook
-OnSendPacket = onSendPacketDialogHook
-onVariant    = onVariantDialogHook
-OnVariant    = onVariantDialogHook
+
+
+-- Registrasi Native UI ke GrowLauncher
 if addHook then
     pcall(addHook, OnValue, "onvalue")
-    pcall(addHook, onSendPacketDialogHook, "onsendpacket")
-    pcall(addHook, onVariantDialogHook, "onvariant")
-    if applyHook then pcall(applyHook) end
+end
+_G.OnValue = OnValue
+_G.onValue = OnValue
+
+local okRegPlant, errRegPlant = pcall(registerNativePlantUI)
+if not okRegPlant then
+    addLog("[Plant UI Err] Gagal registrasi Native UI: " .. tostring(errRegPlant))
 end
 
--- 1. REGISTRASI UI TERLEBIH DAHULU KE GROWLAUNCHER
-local okReg, errReg = pcall(registerNativePlantUI)
-if not okReg then
-    if LogToConsole then LogToConsole("`4[Plant UI Err] `0Gagal registrasi UI: " .. tostring(errReg)) end
-end
-
--- 2. REFRESH SEMUA DISPLAY LIST
 pcall(updatePowerStatusList)
 pcall(updateSeedStatusDisplay)
 pcall(updateWorldDisplayList)
@@ -4328,7 +5627,6 @@ pcall(updateFileInfoDisplayList)
 pcall(updateLogDisplayList)
 pcall(syncInventoryCache)
 
--- 3. DAFTARKAN SETONVALUE SETELAH MODUL TERBENTUK
 if setOnValue then
     for _, aliasName in ipairs(ALL_UI_ALIASES) do
         pcall(setOnValue, aliasName, function(a1, a2, a3)
@@ -4343,37 +5641,21 @@ if setOnValue then
     end
 end
 
-if applyHook then
-    pcall(applyHook)
-end
+if applyHook then pcall(applyHook) end
+if ApplyHook then pcall(ApplyHook) end
 
-addLog("Auto Plant & Splice by Boren Store berhasil dimuat!")
-if sendNotification then
-    pcall(sendNotification, "Auto Plant & Splice siap digunakan!")
+-- Terapkan cheat saat startup tanpa membuka popup dialog otomatis
+if runCoroutine then
+    pcall(runCoroutine, function()
+        safeSleep(200)
+        pcall(applyCheatToggles)
+    end)
+elseif runThread then
+    pcall(runThread, function()
+        safeSleep(200)
+        pcall(applyCheatToggles)
+    end)
+else
+    pcall(applyCheatToggles)
 end
-
-_G.CFG = CFG
-_G.STATE = STATE
-_G.persistConfig = persistConfig
-_G.getPlayerTilePos = getPlayerTilePos
-_G.getTilePlantStatus = getTilePlantStatus
-_G.plantAndSpliceTile = plantAndSpliceTile
-_G.isTilePlantable = isTilePlantable
-_G.scanForeignLocksInWorld = scanForeignLocksInWorld
-_G.isTilePlanted = isTilePlanted
-_G.findRowPlantPlan = findRowPlantPlan
-_G.executePlantRow = executePlantRow
-_G.plantEntireWorld = plantEntireWorld
-_G.parseSavedWorldList = parseSavedWorldList
-_G.parseSavedStorageList = parseSavedStorageList
-_G.parseAndValidateWorldBatch = parseAndValidateWorldBatch
-_G.parseAndValidateStorageBatch = parseAndValidateStorageBatch
-_G.savePlantWorldsToFile = savePlantWorldsToFile
-_G.loadPlantWorldsFromFile = loadPlantWorldsFromFile
-_G.savePlantStoragesToFile = savePlantStoragesToFile
-_G.loadPlantStoragesFromFile = loadPlantStoragesFromFile
-_G.handlePlantUIValue = handlePlantUIValue
-_G.onSendPacketDialogHook = onSendPacketDialogHook
-_G.onVariantDialogHook = onVariantDialogHook
-_G.dropLeftoverSeedsToStorage = dropLeftoverSeedsToStorage
 
